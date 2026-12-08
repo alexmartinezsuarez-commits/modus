@@ -282,3 +282,19 @@ def test_fuera_de_muestra_no_mira_el_futuro(tmp_path):
                                                         (partidos[-1]["t"], "Fuerte Uno", "Rival 3", "b")])
     assert out["a"]["rasgos"]["n1"] == 0 and abs(out["a"]["p1"] - 0.5) < 0.1
     assert out["b"]["rasgos"]["n1"] == len(partidos) - 1 and out["b"]["p1"] > 0.75
+
+
+def test_motor_compartido_no_baja_la_web_en_cada_recarga(tmp_path, monkeypatch):
+    _csv(tmp_path / "modus_partidos.csv")
+    llamadas = []
+    monkeypatch.setattr(v3, "_COMPARTIDO", {"motor": None, "t": 0.0})
+    monkeypatch.setattr(v3.MotorV3, "crear",
+                        classmethod(lambda cls: v3.MotorV3(tmp_path, bajar=lambda u: "", pausa=0)))
+    monkeypatch.setattr(v3.MotorV3, "ponerse_al_dia",
+                        lambda self, ahora, forzar=False, max_paginas=8: llamadas.append(1))
+    try:
+        m = v3.motor_compartido()
+        assert m is v3.motor_compartido() and len(llamadas) == 1   # la 2.a vez no baja nada
+        assert mv.motor() is m
+    finally:
+        mv.usar_motor(None)
