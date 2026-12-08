@@ -329,6 +329,8 @@ class MotorV3:
 
 
 _COMPARTIDO = {"motor": None, "t": 0.0}
+APP_TIMEOUT_SEG = 6            # la app no espera mas por pagina
+APP_PUESTA_AL_DIA_SEG = 600    # la app mira partidos nuevos cada 10 min
 
 
 def motor_compartido(ponerse_al_dia=True, max_paginas=8):
@@ -345,9 +347,13 @@ def motor_compartido(ponerse_al_dia=True, max_paginas=8):
         if m is None:
             return None
         m.pausa = 0.05
+        # en la app, sin esperas largas si la web tarda en contestar
+        m.bajar = lambda url: _bajar(url, timeout=APP_TIMEOUT_SEG)
         _COMPARTIDO["motor"] = m
         mv.usar_motor(m)
-    if ponerse_al_dia:
+    # en la app basta con mirar partidos nuevos cada APP_PUESTA_AL_DIA_SEG
+    if ponerse_al_dia and time.time() - _COMPARTIDO["t"] >= APP_PUESTA_AL_DIA_SEG:
+        _COMPARTIDO["t"] = time.time()
         try:
             m.ponerse_al_dia(datetime.now(), max_paginas=max_paginas)
         except Exception:
