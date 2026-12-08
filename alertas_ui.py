@@ -505,9 +505,9 @@ def render_alertas():
     st.subheader("Histórico")
     anteriores = [f for f in filas if f.get("fecha") != hoy]
     wm, _ = cargar_winamax()
-    todas, detalle = simulacion_todas(wm or [])
-    _bloque_resumen(filas, todas)
-    _detalle_todas(detalle)
+    todas, detalle, con_v3 = _simulacion(wm or [])
+    _bloque_resumen(filas, todas, con_v3)
+    _detalle_todas(detalle, con_v3)
     pendientes = [f for f in anteriores if f.get("tipo_aviso") == AVISO_APUESTA
                   and f.get("estado") == ESTADO_PENDIENTE]
     if pendientes:
@@ -541,7 +541,23 @@ def _tabla(filas):
     return df.iloc[::-1]
 
 
-def _bloque_resumen(filas, mejores):
+def _simulacion(wm):
+    """'Si las hubieras hecho todas': con las reglas y el modelo v3 (dic
+    2026) si hay historial; si no, con las reglas antiguas.
+    Devuelve (apuestas, detalle, con_v3)."""
+    try:
+        from vigia.v3 import motor_compartido, simulacion_todas_v3
+        m = motor_compartido()
+        if m is not None:
+            todas, detalle = simulacion_todas_v3(wm, m)
+            return todas, detalle, True
+    except Exception as e:  # sin v3: las reglas de antes
+        st.caption(f"(Reglas nuevas no disponibles: {e})")
+    todas, detalle = simulacion_todas(wm)
+    return todas, detalle, False
+
+
+def _bloque_resumen(filas, mejores, con_v3=False):
     """Dos columnas: lo que de verdad apostaste y 'si las hubieses hecho
     todas' (la mejor apuesta de cada partido fiable leido con el boton, con
     el importe del modelo: registro.mejores_por_partido)."""
@@ -559,6 +575,14 @@ def _bloque_resumen(filas, mejores):
                      help=f"{r['ganadas']} de {r['liquidadas']} liquidadas")
             b.metric("Apostado", _eur(r["invertido"]),
                      help=f"{r['pendientes']} sin resultado todavía")
+    if con_v3:
+        st.caption("🧪 «Si las hubieras hecho todas», con las **reglas nuevas** (dic 2026) y el "
+                   "modelo v3 calculado solo con los partidos anteriores a cada uno: en cada "
+                   "partido con cuotas de Winamax guardadas, todas las apuestas que cumplían "
+                   "alguna regla — favorito (cuota ≤ 1,40 y el modelo de acuerdo, 5 €) y, en "
+                   "semanas normales, las de prueba (no favorito, más 180s y hándicap −1,5; "
+                   "2,5 €). La doble no cuenta.")
+        return
     st.caption(f"🧪 «Si las hubieras hecho todas»: una apuesta por cada partido que "
                f"leíste con el botón «Modus value» (con cada jugador con {MIN_PREVIOS} "
                f"partidos esa semana, o {MIN_PREVIOS_CON_HISTORICO} y su histórico) en el que alguna "
@@ -566,14 +590,15 @@ def _bloque_resumen(filas, mejores):
                f"pasaban varias, la de más edge, con el importe que indicaba el modelo.")
 
 
-def _detalle_todas(detalle):
+def _detalle_todas(detalle, con_v3=False):
     """Que partidos cuentan en 'Si las hubieras hecho todas' y por que no
     los demas."""
     if not detalle:
         return
     cuentan = sum(1 for d in detalle if d["cuenta"])
     with st.expander(f"🔎 Qué partidos cuenta «Si las hubieras hecho todas» "
-                     f"({cuentan} de {len(detalle)} leídos con el botón)"):
+                     f"({cuentan} de {len(detalle)} con cuotas guardadas"
+                     f"{', reglas nuevas' if con_v3 else ''})"):
         tabla = []
         for d in reversed(detalle):
             a = d["apuesta"] or {}

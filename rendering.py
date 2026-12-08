@@ -1599,6 +1599,25 @@ def render_value_bets():
     p_j1_mas, p_emp, p_j2_mas = quien_hace_mas_180s(lam1, lam2, pr1=pr1, pr2=pr2)
     hcaps = handicaps_legs(pr1, pr2)
     legs_total_dict = legs_totales(pr1, pr2)
+    finales_v3 = None
+    # Modelo v3 (dic 2026): media de 3 dardos + Elo de legs con el historial
+    # de la web de la Modus. Si los dos jugadores tienen historial, manda el v3.
+    try:
+        from modelo import v3 as _mv3
+        from vigia.v3 import motor_compartido
+        _m3 = motor_compartido()
+        if _m3 is not None:
+            _P3 = _m3.probabilidades(j1["nombre_original"], j2["nombre_original"])
+            if min(_P3["rasgos"]["n1"], _P3["rasgos"]["n2"]) >= _mv3.MIN_PARTIDOS:
+                (v1, v2), m180, (p_j1_mas, p_emp, p_j2_mas), hcaps, legs_total_dict, finales_v3 = \
+                    _mv3.mercados_app(_P3)
+                _r3 = _P3["rasgos"]
+                st.caption(
+                    f"🧠 Probabilidades del **modelo v3**: media de 3 dardos ({_r3['nivel1']:.1f} vs "
+                    f"{_r3['nivel2']:.1f}, con olvido de 45 días) + Elo de legs, con "
+                    f"{_r3['n1']} y {_r3['n2']} partidos de historial.")
+    except Exception as _e:  # sin v3, el modelo de siempre
+        st.caption(f"Modelo de Puntuación Global (el v3 no está disponible: {_e})")
     st.markdown("---")
     st.markdown("### 🎲 Mercados Disponibles")
     from helpers import margen_mercado
@@ -1993,7 +2012,7 @@ def render_value_bets():
             "Probabilidad de cada marcador final. Cada burbuja muestra el "
             "marcador y su cuota justa; la barra indica la probabilidad."
         )
-        finales = simular_match(pr1, pr2)
+        finales = finales_v3 or simular_match(pr1, pr2)
         nom1 = j1["nombre_original"]
         nom2 = j2["nombre_original"]
 
