@@ -184,6 +184,23 @@ def _ver(aj):
     return 0
 
 
+def _v3():
+    """Modelo v3 y reglas de dic 2026 (vigia/v3.py), o None para las reglas
+    viejas (sin historial en datos_v3/ o con REGLAS_V3=0)."""
+    import os
+    if os.environ.get("REGLAS_V3", "1").strip() in ("0", "no", "false"):
+        return None
+    try:
+        from modelo import v3 as mv
+        from vigia.v3 import MotorV3
+        m = MotorV3.crear()
+        mv.usar_motor(m)      # calcular_partido (lecturas para la app) tambien usa el v3
+        return m
+    except Exception:
+        log.exception("No se pudo cargar el modelo v3: reglas antiguas")
+        return None
+
+
 def main(argv=None):
     args = _argumentos(argv)
     configurar_logging(args.verbose)
@@ -218,7 +235,8 @@ def main(argv=None):
                  else notif_mod.crear(args.notificador or aj.notificador, aj))
         hoja = _hoja(aj, args.simular)
         vigia = Vigia(hoja, notif, DatosSheet(lector=getattr(hoja, "leer_jornada", None),
-                         historico=getattr(hoja, "historico", None)), aj, api=_api(aj))
+                         historico=getattr(hoja, "historico", None)), aj, api=_api(aj),
+                      v3=_v3())
         vigia.ciclo()   # la primera vuelta tambien apunta resultados
         vigia.hoja.volcar_log()
         return 0
@@ -257,7 +275,7 @@ def main(argv=None):
     vigia = Vigia(hoja, notif,
                   DatosSheet(aj.recarga_datos_seg, lector=getattr(hoja, "leer_jornada", None),
                              historico=getattr(hoja, "historico", None)),
-                  aj, api=_api(aj))
+                  aj, api=_api(aj), v3=_v3())
     intervalo = max(30, args.intervalo)
     vigia._log("inicio", "", f"hasta {fin.strftime('%H:%M')}"
                f"{' (simulacion)' if args.simular else ''}")

@@ -188,9 +188,12 @@ class DatosSheet:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class Vigia:
-    def __init__(self, hoja, notificador, datos, ajustes, reloj=ahora_madrid, api=None):
+    def __init__(self, hoja, notificador, datos, ajustes, reloj=ahora_madrid, api=None, v3=None):
         self.hoja = hoja
         self.api = api              # vigia.oddspapi.Cliente, o None
+        self.v3 = v3                # vigia.v3.MotorV3 (reglas de dic 2026), o None = reglas viejas
+        self._favoritos = {}        # partido -> apuesta FAVORITO avisada hoy (para la doble)
+        self._v3_anotados = set()   # partidos con su linea 'v3' ya en vigia_log
         self._guardados = set()     # partidos con su lectura ya guardada
         self._esperas = {}          # partido -> por que aun no esta listo
         self._cerrados = set()      # partidos que ya empezaron (OddsPapi)
@@ -226,6 +229,7 @@ class Vigia:
         ya avisados hoy para no repetir avisos si el vigia se reinicia."""
         self._dia = fecha
         self._descartados = {}
+        self._favoritos = {}
         del_dia = self.hoja.log_del_dia(fecha)
         self._avisados = {d.get("partido", "") for d in del_dia if d.get("tipo") == "aviso"}
         self._anotados = {d.get("partido", ""): d.get("detalle", "") for d in del_dia
@@ -265,6 +269,11 @@ class Vigia:
             except Exception:
                 log.exception("Error liquidando")
 
+        if self.v3 is not None:
+            try:
+                self.v3.ponerse_al_dia(ahora)
+            except Exception:
+                log.exception("v3: error bajando partidos nuevos")
         dia = dia_jornada(ahora)
         if self.api:
             pendientes = self._ciclo_api(ahora, fecha)
@@ -557,6 +566,8 @@ class Vigia:
         except (oddspapi.ErrorOddsPapi, DatosNoValidos) as e:
             return self._espera(clave, str(e))
         self._esperas.pop(clave, None)
+        if self.v3 is not None:
+            return self._evaluar_v3(jornada, p, clave, fecha, datos, r, d1, d2, n1, n2)
 
         req = reglas.requisito_volatilidad(d1.get("volatilidad"), d2.get("volatilidad"))
         edge_min = req["edge_min"] if req["ok"] else reglas.EDGE_MIN
@@ -598,6 +609,58 @@ class Vigia:
         self._avisados.add(clave)
         self._log("aviso", partido, f"{titulo} | {texto}".replace("\n", " | ")[:500])
         self.hoja.volcar_log()   # cuanto antes, para que el otro vigia lo vea
+        log.info("AVISO %s\n%s", titulo, texto)
+
+    def _evaluar_v3(self, jornada, p, clave, fecha, datos, r, d1, d2, n1, n2):
+        """Reglas de dic 2026 con el modelo v3 (vigia/v3.py). Guarda la
+        lectura como siempre (modelo viejo, para la app) y avisa una vez con
+        todas las apuestas que cumplen alguna regla."""
+        from vigia import v3 as v3mod
+        from vigia.boton import enlace_web_winamax
+        from vigia.mercados import texto_seleccion
+        ahora = self.reloj()
+        P = self.v3.probabilidades(n1, n2, ahora)
+        regular = v3mod.es_regular(self.v3.serie_actual())
+        ap = v3mod.apuestas(P, r["selecciones"], regular,
+                            lambda sel: texto_seleccion(sel, n1, n2))
+        if clave not in self._v3_anotados:
+            self._v3_anotados.add(clave)
+            decision = ", ".join(f"{a['regla']} {a['texto']} @{a['cuota']:.2f}" for a in ap) or "ninguna regla"
+            self._log("v3", clave, (f"{v3mod.resumen(P, r['selecciones'])} · "
+                                    f"{'semana normal' if regular else 'semana especial'} · {decision}")[:500])
+        avisar = bool(ap) and not self._ya_avisado(clave, fecha)
+        calc = calcular_partido(d1, d2, j1_saca_primero=True)
+        alertas = self.hoja.alertas()
+        banca = registro.banca_actual(alertas)
+        info = None
+        if clave not in self._guardados or avisar:
+            info = self._info_partido(n1, n2, d1, d2)
+            self._guardar_lectura(datos, r, calc, banca, info, d1, d2, fecha)
+            self._guardados.add(clave)
+        if not avisar:
+            return
+        queda = registro.tope_del_dia(alertas) - registro.gastado_del_dia(alertas, fecha)
+        hora = (datetime.fromtimestamp(datos["t"], MADRID).strftime("%H:%M")
+                if datos["t"] else "")
+        titulo, texto = aviso.componer(n1, n2, ap, v3mod.FAV_EDGE_MIN, hora, queda=queda, info=info)
+        # Doble con otro FAVORITO de hoy que aun no haya empezado
+        fav = next((a for a in ap if a["regla"] == "FAVORITO"), None)
+        if fav:
+            fav = dict(fav, texto_corto=texto_seleccion(fav["sel"], n1, n2), t=datos["t"] or 0)
+            otro = next((f for c, f in self._favoritos.items()
+                         if c != clave and c not in self._cerrados
+                         and (f["t"] or 0) > ahora.timestamp() - 60), None)
+            if otro:
+                linea, _ = v3mod.linea_doble(otro, fav)
+                texto += "\n" + linea
+            self._favoritos[clave] = fav
+        enlace = enlace_app(self.aj.app_url, n1, n2)
+        self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
+                          acciones=[("Abrir en la app", enlace),
+                                    ("Winamax", enlace_web_winamax(datos["id"]))])
+        self._avisados.add(clave)
+        self._log("aviso", clave, f"{titulo} | {texto}".replace("\n", " | ")[:500])
+        self.hoja.volcar_log()
         log.info("AVISO %s\n%s", titulo, texto)
 
     def _guardar_lectura(self, datos, r, calc, banca, info, d1, d2, fecha):
