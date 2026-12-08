@@ -481,7 +481,8 @@ def render_alertas():
         st.warning(f"⚠️ {err}")
         return
     if _liquidar_al_abrir(filas):
-        filas, _ = cargar_alertas()
+        # si la relectura falla (cupo de Google Sheets), sigo con lo leido
+        filas = cargar_alertas()[0] or filas
 
     hoy = fecha_jornada_madrid()
     de_hoy = [f for f in filas if f.get("fecha") == hoy]
