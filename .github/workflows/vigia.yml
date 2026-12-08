@@ -24,6 +24,17 @@ jobs:
       - name: Checkout codigo
         uses: actions/checkout@v4
 
+      # Historial de partidos del modelo v3 (datos_v3/): el vigia le anade
+      # los partidos nuevos de modussuperseries.com y GitHub lo guarda entre
+      # pasadas. La primera vez sale del CSV del repo.
+      - name: Historial del modelo v3
+        uses: actions/cache@v4
+        with:
+          path: datos_v3
+          key: v3-${{ github.run_id }}
+          restore-keys: |
+            v3-
+
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
