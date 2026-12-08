@@ -266,7 +266,7 @@ def prob_poisson_linea(lam, linea, mas=True):
     return sanitize_prob(1 - p_hasta_k if mas else p_hasta_k)
 
 
-def calcular_partido(j1, j2, j1_saca_primero=True):
+def calcular_partido(j1, j2, j1_saca_primero=True, usar_v3=True):
     """Todas las probabilidades de un partido, igual que Value Bets.
 
     j1, j2: dicts de jugador con 'PR' y 'lam_180' (como los devuelve
@@ -277,7 +277,17 @@ def calcular_partido(j1, j2, j1_saca_primero=True):
       dist          {(legs1, legs2): prob} de los 8 marcadores
       lam1, lam2    lambdas de 180s ya ajustadas
       mas_180       (P J1 hace mas, P empate, P J2 hace mas)
+
+    Desde dic 2026, si hay modelo v3 cargado (modelo/v3.py, historial de
+    partidos de la web) y los dos jugadores tienen historial, devuelve las
+    probabilidades del v3 (mismo formato, con 'v3': True). Si no, el modelo
+    de Puntuacion Global de siempre. usar_v3=False fuerza el de siempre.
     """
+    if usar_v3:
+        from modelo import v3 as _v3
+        c = _v3.calc_por_jugadores(j1, j2)
+        if c is not None:
+            return c
     pr1, pr2 = j1["PR"], j2["PR"]
     lam1, lam2 = j1["lam_180"], j2["lam_180"]
     p1, p2 = prob_victoria(pr1, pr2, j1_saca_primero)
