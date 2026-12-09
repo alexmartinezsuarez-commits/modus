@@ -15,6 +15,10 @@ La logica esta repartida en modulos:
 Para que Streamlit Cloud lo despliegue, este archivo sigue siendo el main.
 """
 
+import builtins
+import os
+import sys
+
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -22,6 +26,35 @@ import requests
 import time
 import html as html_mod
 from datetime import datetime, timedelta
+
+
+def _recargar_modulos_cambiados():
+    """Streamlit Cloud baja de GitHub los archivos nuevos, pero sigue usando
+    los modulos que ya tenia importados (vigia, modelo...): un modulo nuevo
+    que importa nombres nuevos de uno viejo falla con ImportError. Si algun
+    modulo del proyecto ha cambiado desde que se cargo (o es la primera vez
+    en este proceso), se olvidan todos para que se importen de nuevo."""
+    base = os.path.dirname(os.path.abspath(__file__)) + os.sep
+    reg = getattr(builtins, "_modus_mtimes", None)
+    propios = {}
+    for nombre, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None) or ""
+        if nombre != "__main__" and f.startswith(base):
+            try:
+                propios[nombre] = os.path.getmtime(f)
+            except OSError:
+                propios[nombre] = 0.0
+    cambiado = reg is None or any(n in reg and reg[n] != t for n, t in propios.items())
+    if cambiado:
+        for nombre in propios:
+            sys.modules.pop(nombre, None)
+        builtins._modus_mtimes = {}
+    else:
+        for n, t in propios.items():
+            reg.setdefault(n, t)
+
+
+_recargar_modulos_cambiados()
 
 st.set_page_config(page_title="Modus Super Series App", layout="wide", page_icon="🎯")
 
