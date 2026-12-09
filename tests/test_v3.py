@@ -585,3 +585,14 @@ def test_combinadas_simuladas_con_las_favorito_de_cada_dia():
         ("2026-11-01", "TRIPLE", "ganada"), ("2026-11-01", "DOBLE", "perdida")]
     assert c[0]["cuota"] == 1.95 and c[0]["importe"] == 2.5
     assert c[0]["seleccion"] == "Gana X18:00 + Gana X18:30 + Gana X19:00"
+
+
+def test_mas180_tambien_con_cuota_alta_y_mucho_edge():
+    P = _P(0.5, (0.18, 0.3))                  # el modelo le da ~23 % al jugador 1
+    alta = _sel("mas_180", 5.40, quien=1)     # edge ~ +23 %
+    poco = _sel("mas_180", 4.80, quien=1)     # edge ~ +9 %: no llega
+    ap = v3.apuestas(P, [alta], True, _texto)
+    assert [a["regla"] for a in ap] == ["MAS180"] and ap[0]["ev"]["importe"] == 2.5
+    assert v3.apuestas(P, [poco], True, _texto) == []
+    assert v3.apuestas(P, [alta], False, _texto) == []     # solo semanas normales
+    assert v3.apuestas(P, [_sel("mas_180", 6.5, quien=1)], True, _texto) == []   # fuera del tramo
