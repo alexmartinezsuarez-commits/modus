@@ -64,7 +64,7 @@ HCAP_CUOTA_MIN = 1.70
 HCAP_EDGE_MIN = -0.05
 
 ETIQUETAS = {"FAVORITO": "favorito", "NO_FAV": "🧪 no favorito", "MAS180": "🧪 180s",
-             "HCAP": "🧪 hándicap"}
+             "HCAP": "🧪 hándicap", "MOVIMIENTO": "🧪 cuota bajando"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -530,3 +530,255 @@ def resumen(P, selecciones):
         if s["sel"].get("tipo") == "ganador":
             partes.append(f"J{s['sel']['jugador']} @{s['cuota']:.2f}")
     return " · ".join(partes)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Recomendaciones con todos sus datos (pestana 'recomendaciones')
+# ─────────────────────────────────────────────────────────────────────────────
+
+def p_justa(selecciones, s):
+    """Probabilidad de Winamax sin margen de la seleccion s: 1/cuota
+    repartida entre las salidas de su mismo mercado (mismo titulo). None si
+    el mercado no tiene al menos dos salidas."""
+    hermanas = [x for x in selecciones if x.get("titulo") == s.get("titulo") and x.get("cuota")]
+    if s.get("titulo") is None or len(hermanas) < 2:
+        if s["sel"].get("tipo") == "ganador":
+            return _justa_ganador(selecciones, s["sel"]["jugador"])
+        return None
+    total = sum(1 / x["cuota"] for x in hermanas)
+    return (1 / s["cuota"]) / total if total else None
+
+
+def filas_recomendacion(ap, importes, P, selecciones, base):
+    """Filas de 'recomendaciones' de las apuestas `ap` (v3.apuestas) de un
+    aviso. importes: los del aviso (recortados al tope). base: fecha, hora,
+    inicio, jornada, partido, j1, j2, match_id, semana, origen e id_base."""
+    import json
+    from vigia.reglas import cuota_minima
+    r = P.get("rasgos", {}) if P else {}
+    filas = []
+    por_json = {json.dumps(s["sel"], sort_keys=True): s for s in selecciones}
+    for k, (a, imp) in enumerate(zip(ap, importes)):
+        s = por_json.get(json.dumps(a["sel"], sort_keys=True), {"sel": a["sel"], "cuota": a["cuota"]})
+        pw = p_justa(selecciones, s)
+        minima = cuota_minima(a["p"], a["ev"].get("edge_exigido", 0.0))
+        fila = {c: base.get(c, "") for c in ("fecha", "hora", "inicio", "jornada", "partido",
+                                             "j1", "j2", "match_id", "semana", "origen")}
+        fila.update(
+            id=f"{base.get('id_base', '')}-{k + 1}", regla=a["regla"],
+            mercado=s.get("nombre") or a["sel"].get("tipo", ""),
+            seleccion=a["texto"], cuota=round(a["cuota"], 2),
+            cuota_min=round(minima, 2) if minima else "",
+            p_modelo=round(a["p"], 4), p_winamax=round(pw, 4) if pw is not None else "",
+            edge=round(a["ev"]["edge"], 4), importe=imp,
+            nivel_j1=round(r["nivel1"], 1) if "nivel1" in r else "",
+            nivel_j2=round(r["nivel2"], 1) if "nivel2" in r else "",
+            dif_elo=round(r["delo"] * 100) if "delo" in r else "",
+            partidos_j1=r.get("n1", ""), partidos_j2=r.get("n2", ""),
+            resultado="", marcador="", beneficio="",
+            seleccion_json=json.dumps(a["sel"], sort_keys=True), ids_doble="")
+        filas.append(fila)
+    return filas
+
+
+def fila_doble(fav_a, fav_b, base):
+    """Fila DOBLE de dos recomendaciones FAVORITO (dicts con id, cuota, p y
+    texto_corto); se liquida con el resultado de las dos."""
+    cuota = round(fav_a["cuota"] * fav_b["cuota"], 2)
+    p = (fav_a["p"] * fav_b["p"]) if fav_a.get("p") and fav_b.get("p") else None
+    ia, ib = fav_a.get("id", "?"), fav_b.get("id", "?")
+    return {c: base.get(c, "") for c in ("fecha", "hora", "jornada", "semana", "origen")} | {
+        "id": f"{ia}+{ib}", "inicio": fav_a.get("inicio", ""),
+        "partido": f"{fav_a.get('partido', '')} + {fav_b.get('partido', '')}",
+        "regla": "DOBLE", "mercado": "Combinada",
+        "seleccion": f"{fav_a['texto_corto']} + {fav_b['texto_corto']}",
+        "cuota": cuota, "cuota_min": "", "p_modelo": round(p, 4) if p else "", "p_winamax": "",
+        "edge": round(p * cuota - 1, 4) if p else "", "importe": DOBLE_IMPORTE,
+        "resultado": "", "marcador": "", "beneficio": "", "ids_doble": f"{ia},{ib}"}
+
+
+DESDE_V3 = ("2026-12-08", "13:40")   # cuando empezo a avisar el vigia nuevo
+
+
+def reconstruir_recomendaciones(filas_winamax, motor, desde=DESDE_V3):
+    """Las recomendaciones de antes de existir la pestana: lo que dicen las
+    reglas con las lecturas que guardo el propio vigia (fuente 'vigia') desde
+    `desde` (fecha, hora). Con resultado y beneficio si ya lo tienen."""
+    from vigia.registro import num
+    propias = [f for f in filas_winamax or [] if f.get("fuente") == "vigia"
+               and (str(f.get("fecha")), str(f.get("hora"))[:5]) >= desde]
+    if not propias:
+        return []
+    todas, _ = simulacion_todas_v3(propias, motor)
+    filas = []
+    for k, f in enumerate(todas):
+        imp = num(f.get("importe"))
+        fila = {c: f.get(c, "") for c in ("fecha", "hora", "inicio", "jornada", "n_partido",
+                                          "partido", "j1", "j2", "mercado", "seleccion",
+                                          "cuota", "p_modelo", "edge", "match_id",
+                                          "seleccion_json", "resultado", "regla")}
+        fila.update(id=f"R{f.get('fecha')}-{f.get('match_id') or k}-{k + 1}", importe=imp,
+                    origen="reconstruida", semana="", ids_doble="", marcador="", p_winamax="")
+        if fila["resultado"] in ("ganada", "perdida"):
+            fila["beneficio"] = round(imp * (num(fila["cuota"]) - 1) if fila["resultado"] == "ganada"
+                                      else -imp, 2)
+        filas.append(fila)
+    return filas
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Combinada de favoritos con tiempo (dobles y triples antes de que empiecen)
+# ─────────────────────────────────────────────────────────────────────────────
+# Winamax abre las cuotas de Modus horas antes. El vigia mira pronto los
+# partidos que quedan hoy (1 lectura por partido), apunta los que cumplen la
+# regla FAVORITO y los junta de 3 en 3 (triple, cuota ~1,96) o de 2 en 2
+# (doble, ~1,58). Historico: doble +17 %, triple +42 % (la ventaja del
+# favorito multiplicada). Cada pata sigue teniendo su aviso de 5 EUR.
+COMBI_IMPORTE = 2.5
+COMBI_MIN_ANTES = 20      # solo patas que empiezan dentro de 20 min o mas
+COMBI_CADA_MIN = 15       # cada cuanto se buscan favoritos con tiempo
+COMBI_ESPERA_MIN = 60     # una doble se manda ya si su primera pata empieza antes de esto
+COMBI_MAX_LECTURAS = 2    # lecturas de cada partido (la 2.a si aun no tenia cuotas)
+COMBI_LISTA_MIN = 60      # la lista de partidos de OddsPapi, como mucho cada hora (si falta leer alguno)
+REGLAS_COMBINADA = ("DOBLE", "TRIPLE")
+
+
+def agrupar_combinadas(patas, ahora_ts, quedan_por_leer=False):
+    """patas: FAVORITO con tiempo, ordenadas por hora ({t, ...}). Devuelve
+    las combinadas que tocan ya: de 3 en 3 y, si sobran 2, una doble si su
+    primera pata empieza en menos de COMBI_ESPERA_MIN o no queda ningun
+    partido por leer (si no, se espera por si llega una tercera). Si sobra
+    una, espera."""
+    patas = sorted(patas, key=lambda p: p["t"])
+    n3 = len(patas) - len(patas) % 3
+    grupos = [patas[i:i + 3] for i in range(0, n3, 3)]
+    resto = patas[n3:]
+    if len(resto) == 2 and (not quedan_por_leer
+                            or resto[0]["t"] - ahora_ts < COMBI_ESPERA_MIN * 60):
+        grupos.append(resto)
+    return grupos
+
+
+def _coma(x):
+    return f"{x:.2f}".replace(".", ",")
+
+
+def texto_combinada(patas):
+    """(titulo, texto, cuota, cuota_min) del aviso de una combinada."""
+    from math import prod
+    cuota = round(prod(p["cuota"] for p in patas), 2)
+    minima = round(prod(p["cuota_min"] for p in patas), 2)
+    nombre = "Triple" if len(patas) == 3 else "Doble"
+    titulo = f"🔗 {nombre} de favoritos · cuota {_coma(cuota)}"
+    lineas = [f"✅ {p['texto_corto']} ({p['partido_corto']}, {p['hora']}) @{_coma(p['cuota'])}"
+              for p in patas]
+    imp = f"{COMBI_IMPORTE:g}".replace(".", ",")
+    lineas.append(f"{nombre}: cuota {_coma(cuota)} · aguanta hasta {_coma(minima)} → {imp} €")
+    return titulo, "\n".join(lineas), cuota, minima
+
+
+def fila_combinada(patas, base):
+    """Fila DOBLE / TRIPLE de 'recomendaciones' (se liquida con sus patas,
+    apuntadas aparte como regla PATA con importe 0)."""
+    from math import prod
+    cuota = round(prod(p["cuota"] for p in patas), 2)
+    p = prod(x["p"] for x in patas)
+    return {c: base.get(c, "") for c in ("fecha", "hora", "jornada", "semana", "origen")} | {
+        "id": "+".join(x["id"] for x in patas), "inicio": min(x.get("inicio", "") for x in patas),
+        "partido": " + ".join(x["partido"] for x in patas),
+        "regla": "TRIPLE" if len(patas) == 3 else "DOBLE", "mercado": "Combinada",
+        "seleccion": " + ".join(x["texto_corto"] for x in patas),
+        "cuota": cuota, "cuota_min": round(prod(x["cuota_min"] for x in patas), 2),
+        "p_modelo": round(p, 4), "p_winamax": "", "edge": round(p * cuota - 1, 4),
+        "importe": COMBI_IMPORTE, "resultado": "", "marcador": "", "beneficio": "",
+        "ids_doble": ",".join(x["id"] for x in patas)}
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Regla de prueba MOVIMIENTO: seguir el dinero
+# ─────────────────────────────────────────────────────────────────────────────
+# Ganador o handicap +-1,5 con cuota 1,40-2,50 que ha BAJADO al menos un
+# 0,5 % desde que Winamax abrio el partido, mirado una vez entre 90 y 40
+# min antes. Historico (jun-dic, cuota de 1 h antes): ganador +13,9 % en 97
+# apuestas, handicap +12,3 % en 60; positiva en las dos mitades del ano.
+# Al cierre ya casi no queda ventaja (+2,7 %): hay que llegar pronto.
+MOV_CUOTA = (1.40, 2.50)
+MOV_BAJADA_MIN = 0.005
+MOV_ANTES_MIN = (40, 90)      # se mira una vez, entre 90 y 40 min antes
+MOV_ABIERTA_MIN = 30          # y solo si Winamax abrio el partido hace 30 min o mas
+MOV_CADA_MIN = 5
+MOV_IMPORTE = 2.5
+
+
+def apuestas_movimiento(sel_ahora, sel_apertura, P, texto):
+    """Apuestas de la regla MOVIMIENTO: las selecciones de ganador o
+    handicap +-1,5 con cuota 1,40-2,50 que han bajado >= 0,5 % desde la
+    apertura. sel_*: selecciones (vigia.boton.preparar) de la ultima cuota y
+    de la de apertura. P: probabilidades v3 (solo informativas)."""
+    import json
+    apertura = {json.dumps(s["sel"], sort_keys=True): s["cuota"] for s in sel_apertura}
+    out = []
+    for s in sel_ahora:
+        sel, c = s["sel"], s["cuota"]
+        t = sel.get("tipo")
+        if not (t == "ganador" or (t == "handicap" and abs(float(sel.get("linea", 0))) == 1.5)):
+            continue
+        if not c or not (MOV_CUOTA[0] <= c <= MOV_CUOTA[1]):
+            continue
+        c0 = apertura.get(json.dumps(sel, sort_keys=True))
+        if not c0 or c > c0 * (1 - MOV_BAJADA_MIN):
+            continue
+        p = (mv.prob_seleccion(P, sel) if P else None) or 1 / c
+        out.append({"texto": f"{texto(sel)} ({ETIQUETAS['MOVIMIENTO']})", "cuota": c,
+                    "cuota_apertura": c0, "p": p, "ev": _ev(p, c, 0.0, MOV_IMPORTE),
+                    "regla": "MOVIMIENTO", "sel": sel})
+    out.sort(key=lambda a: a["cuota"] / a["cuota_apertura"])
+    return out
+
+
+def texto_movimiento(n1, n2, hora, ap):
+    """(titulo, texto) del aviso de la regla MOVIMIENTO."""
+    from vigia.aviso import nombre_corto
+    titulo = f"📉 {nombre_corto(n1)} – {nombre_corto(n2)}" + (f" · {hora}" if hora else "")
+    imp = f"{MOV_IMPORTE:g}".replace(".", ",")
+    lineas = []
+    for a in ap:
+        baja = (a["cuota"] / a["cuota_apertura"] - 1) * 100
+        lineas.append(f"✅ {a['texto']} → {imp} €")
+        lineas.append(f"cuota {_coma(a['cuota'])} · abrió a {_coma(a['cuota_apertura'])} "
+                      f"({baja:+.0f} %)".replace(".", ",") + f" · modelo {a['p'] * 100:.0f} %")
+    lineas.append("Vale mientras siga por debajo de la cuota de apertura.")
+    return titulo, "\n".join(lineas)
+
+
+def combinadas_simuladas(apuestas):
+    """Dobles y triples con las FAVORITO de cada dia de una simulacion
+    (simulacion_todas_v3): en orden de hora, de 3 en 3 y, si sobran 2, una
+    doble. Ganan si ganan todas sus patas; pierden en cuanto pierde una."""
+    from math import prod
+    from vigia.registro import num
+    por_dia = {}
+    for a in apuestas:
+        if a.get("regla") == "FAVORITO":
+            por_dia.setdefault(str(a.get("fecha")), []).append(a)
+    out = []
+    for fecha, favs in sorted(por_dia.items()):
+        favs.sort(key=lambda a: (str(a.get("inicio") or ""), str(a.get("hora") or "")))
+        patas = [{"t": i, "a": a} for i, a in enumerate(favs)]
+        for g in agrupar_combinadas(patas, -1e18):
+            legs = [x["a"] for x in g]
+            res = [x.get("resultado") for x in legs]
+            cuota = round(prod(num(x.get("cuota")) for x in legs), 2)
+            p = prod(num(x.get("p_modelo")) for x in legs)
+            limpio = lambda t: str(t or "").replace(f" ({ETIQUETAS['FAVORITO']})", "")  # noqa: E731
+            out.append({
+                "fecha": fecha, "hora": legs[0].get("hora", ""), "inicio": legs[0].get("inicio", ""),
+                "partido": " + ".join(str(x.get("partido", "")) for x in legs),
+                "regla": "TRIPLE" if len(legs) == 3 else "DOBLE", "mercado": "Combinada",
+                "seleccion": " + ".join(limpio(x.get("seleccion")) for x in legs),
+                "cuota": cuota, "p_modelo": round(p, 4), "edge": round(p * cuota - 1, 4),
+                "importe": COMBI_IMPORTE,
+                "resultado": ("perdida" if "perdida" in res
+                              else "ganada" if all(r == "ganada" for r in res) else "")})
+    return out

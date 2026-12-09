@@ -32,6 +32,35 @@ COLUMNAS_ALERTAS = [
 ]
 COLUMNAS_LOG = ["fecha", "hora", "tipo", "partido", "detalle"]
 
+# Una fila por apuesta que el vigia recomienda en un aviso (reglas de dic
+# 2026, vigia/v3.py), con todos sus datos; el vigia apunta el resultado.
+# 'hora' = hora del aviso; 'inicio' = hora del partido; 'cuota_min' = la
+# cuota mas baja a la que aun cumple la regla ('aguanta hasta');
+# 'p_winamax' = probabilidad de Winamax sin margen; 'importe' = el del
+# aviso (recortado al tope del dia); 'origen' = 'aviso' o 'reconstruida'
+# (las de antes de existir esta pestana, sacadas de cuotas_winamax).
+# Las dobles: regla DOBLE, 'ids_doble' = ids de sus dos apuestas.
+HOJA_RECOMENDACIONES = "recomendaciones"
+COLUMNAS_RECOMENDACIONES = [
+    "id", "fecha", "hora", "inicio", "jornada", "n_partido", "partido", "j1", "j2",
+    "regla", "mercado", "seleccion", "cuota", "cuota_min", "p_modelo", "p_winamax",
+    "edge", "importe", "semana", "nivel_j1", "nivel_j2", "dif_elo",
+    "partidos_j1", "partidos_j2", "resultado", "marcador", "beneficio",
+    "origen", "match_id", "seleccion_json", "ids_doble",
+    # Regla MOVIMIENTO: la cuota con la que Winamax abrio el partido
+    "cuota_apertura",
+]
+REGLA_DOBLE = "DOBLE"
+# Combinadas (se liquidan con sus patas: ids en 'ids_doble'). Las patas de
+# las combinadas con tiempo van como regla PATA con importe 0 (no cuentan).
+COMBINADAS = (REGLA_DOBLE, "TRIPLE")
+REGLA_PATA = "PATA"
+NOMBRES_REGLA = {"FAVORITO": "Favorito", "NO_FAV": "🧪 No favorito",
+                 "HCAP": "🧪 Hándicap −1,5", "MAS180": "🧪 Más 180s",
+                 "MOVIMIENTO": "🧪 Cuota bajando",
+                 REGLA_DOBLE: "🔗 Doble", "TRIPLE": "🔗 Triple",
+                 REGLA_PATA: "Pata de combinada"}
+
 # Una fila por seleccion de cada partido avisado por el vigia.
 # cuota_min_aviso = edge 20 % (5 EUR); cuota_min_10 = edge 35 %;
 # cuota_min_15 = edge 50 % (10 y 15 EUR solo si ademas es 🟢 y cuota <= 4);
@@ -553,3 +582,58 @@ def estadisticas_winamax(filas):
 
             "tramos": [cerrar(t[2], tramos[t[2]]) for t in TRAMOS_EDGE],
             "mercados": [cerrar(m, g) for m, g in sorted(mercados.items())]}
+
+
+# ── Recomendaciones del vigia ─────────────────────────────────────────────
+
+def beneficio_recomendacion(f):
+    """Beneficio de una recomendacion con su importe (0 si aun no hay
+    resultado)."""
+    imp = num(f.get("importe"))
+    if f.get("resultado") == "ganada":
+        return imp * (num(f.get("cuota")) - 1.0)
+    if f.get("resultado") == "perdida":
+        return -imp
+    return 0.0
+
+
+def resumen_recomendaciones(filas):
+    """{regla: resumen} y 'TOTAL' con n, liquidadas, ganadas, pendientes,
+    apostado (solo liquidadas), beneficio, roi, acierto y cuota media.
+    Las de importe 0 (sin tope) no cuentan."""
+    grupos = {}
+    for f in filas:
+        if num(f.get("importe")) <= 0:
+            continue
+        for clave in (f.get("regla") or "?", "TOTAL"):
+            g = grupos.setdefault(clave, {"n": 0, "liquidadas": 0, "ganadas": 0, "pendientes": 0,
+                                          "apostado": 0.0, "beneficio": 0.0, "_cuotas": []})
+            g["n"] += 1
+            if f.get("resultado") in ("ganada", "perdida"):
+                g["liquidadas"] += 1
+                g["ganadas"] += f.get("resultado") == "ganada"
+                g["apostado"] += num(f.get("importe"))
+                g["beneficio"] += beneficio_recomendacion(f)
+                g["_cuotas"].append(num(f.get("cuota")))
+            else:
+                g["pendientes"] += 1
+    for g in grupos.values():
+        c = g.pop("_cuotas")
+        g["roi"] = g["beneficio"] / g["apostado"] if g["apostado"] else None
+        g["acierto"] = g["ganadas"] / g["liquidadas"] if g["liquidadas"] else None
+        g["cuota_media"] = sum(c) / len(c) if c else None
+    return grupos
+
+
+def resultado_doble(f, por_id):
+    """'ganada' / 'perdida' / None de una combinada (DOBLE o TRIPLE) a
+    partir de sus apuestas (por_id: {id: fila}). Pierde en cuanto pierde una."""
+    ids = [i.strip() for i in str(f.get("ids_doble") or "").split(",") if i.strip()]
+    if len(ids) < 2 or any(i not in por_id for i in ids):
+        return None
+    res = [por_id[i].get("resultado") for i in ids]
+    if "perdida" in res:
+        return "perdida"
+    if all(r == "ganada" for r in res):
+        return "ganada"
+    return None

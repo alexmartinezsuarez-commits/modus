@@ -164,6 +164,49 @@ def cuotas(clave, fixture_id, casa=CASA, get=_get):
     return get("odds", clave, fixtureId=fixture_id, bookmakers=casa)
 
 
+def historico(clave, fixture_id, casa=CASA, get=_get):
+    """Historial de cuotas de un partido (todas sus subidas y bajadas desde
+    que Winamax lo abrio). OddsPapi pide al menos 5 s entre llamadas."""
+    return get("historical-odds", clave, fixtureId=fixture_id, bookmakers=casa)
+
+
+def _serie(oc, hasta_iso=None):
+    """[(hora ISO, precio)] de las cuotas activas de una salida, en orden."""
+    serie = []
+    for lista in ((oc or {}).get("players") or {}).values():
+        for e in (lista if isinstance(lista, list) else [lista]) or []:
+            try:
+                precio = float(e.get("price"))
+            except (TypeError, ValueError):
+                continue
+            t = str(e.get("createdAt") or e.get("changedAt") or "")
+            if precio > 1.0 and t and e.get("active", True) and (hasta_iso is None or t <= hasta_iso):
+                serie.append((t, precio))
+    return sorted(serie)
+
+
+def de_historico(hist, cual="ultima", casa=CASA):
+    """Respuesta de /historical-odds -> forma de /odds (para traducir) con
+    la cuota de apertura ('apertura') o la ultima ('ultima') de cada salida.
+    Devuelve (odds, hora ISO de la primera cuota de Winamax, o '')."""
+    libro = ((hist or {}).get("bookmakers") or {}).get(casa) or {}
+    mercados, primera = {}, ""
+    for mid, mk in (libro.get("markets") or {}).items():
+        salidas = {}
+        for oid, oc in (mk.get("outcomes") or {}).items():
+            serie = _serie(oc)
+            if not serie:
+                continue
+            primera = min(primera or serie[0][0], serie[0][0])
+            t, precio = serie[0] if cual == "apertura" else serie[-1]
+            salidas[oid] = {"players": {"0": {"price": precio, "active": True, "changedAt": t}}}
+        if salidas:
+            mercados[mid] = {"marketActive": True, "outcomes": salidas}
+    return ({"bookmakerOdds": {casa: {"markets": mercados,
+                                      "bookmakerFixtureId": libro.get("bookmakerFixtureId", "")}}},
+            primera)
+
+
 def nombres(fixture):
     return (nombre_winamax(fixture.get("participant1Name")),
             nombre_winamax(fixture.get("participant2Name")))
@@ -344,6 +387,15 @@ class Cliente:
 
     def cuotas(self, fixture_id):
         return cuotas(self.clave, fixture_id, self.casa, get=self._contar)
+
+    PAUSA_HISTORICO = 5.3   # historical-odds: al menos 5 s entre llamadas
+
+    def historico(self, fixture_id):
+        import time
+        espera = self.PAUSA_HISTORICO - (time.monotonic() - self._ultima.get("historical-odds", -1e9))
+        if espera > 0:
+            self._dormir(espera)
+        return historico(self.clave, fixture_id, self.casa, get=self._contar)
 
     def cupo(self, ahora):
         """No se cuenta: consultar la cuenta no gasta peticiones."""

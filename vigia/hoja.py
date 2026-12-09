@@ -12,8 +12,9 @@ import logging
 import re
 
 from vigia.registro import (HOJA_ALERTAS, HOJA_LOG, HOJA_CUOTAS, HOJA_WINAMAX,
-                            COLUMNAS_ALERTAS, COLUMNAS_LOG, COLUMNAS_CUOTAS,
-                            COLUMNAS_WINAMAX, filas_a_dicts)
+                            HOJA_RECOMENDACIONES, COLUMNAS_ALERTAS, COLUMNAS_LOG,
+                            COLUMNAS_CUOTAS, COLUMNAS_WINAMAX,
+                            COLUMNAS_RECOMENDACIONES, filas_a_dicts)
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class HojaGoogle:
         self.ws_log = self._pestana(HOJA_LOG, COLUMNAS_LOG)
         self.ws_cuotas = self._pestana(HOJA_CUOTAS, COLUMNAS_CUOTAS)
         self.ws_winamax = self._pestana(HOJA_WINAMAX, COLUMNAS_WINAMAX)
+        self.ws_recom = self._pestana(HOJA_RECOMENDACIONES, COLUMNAS_RECOMENDACIONES)
         self._log_pendiente = []
 
     def _pestana(self, nombre, columnas):
@@ -120,6 +122,19 @@ class HojaGoogle:
         self.ws_winamax.batch_update(_celdas(COLUMNAS_WINAMAX, cambios),
                                      value_input_option="RAW")
 
+    def recomendaciones(self):
+        return filas_a_dicts(self.ws_recom.get_all_values())
+
+    def anadir_recomendaciones(self, filas):
+        """Apuestas recomendadas en un aviso, en una peticion."""
+        self.ws_recom.append_rows([[f.get(c, "") for c in COLUMNAS_RECOMENDACIONES]
+                                   for f in filas], value_input_option="RAW")
+
+    def actualizar_recomendaciones(self, cambios):
+        """[(n_fila, {columna: valor})] en una sola peticion."""
+        self.ws_recom.batch_update(_celdas(COLUMNAS_RECOMENDACIONES, cambios),
+                                   value_input_option="RAW")
+
     def log(self, fila):
         self._log_pendiente.append([fila.get(c, "") for c in COLUMNAS_LOG])
 
@@ -141,9 +156,10 @@ class HojaGoogle:
 class HojaMemoria:
     """Hoja en memoria (modo --simular sin credenciales y tests)."""
 
-    def __init__(self, alertas=None, winamax=None):
+    def __init__(self, alertas=None, winamax=None, recomendaciones=None):
         self._alertas = list(alertas or [])
         self._winamax = list(winamax or [])
+        self._recom = list(recomendaciones or [])
         self.logs = []
         self.cuotas = []
 
@@ -171,6 +187,16 @@ class HojaMemoria:
     def actualizar_winamax(self, cambios):
         for n, campos in cambios:
             self._winamax[n - 2].update(campos)
+
+    def recomendaciones(self):
+        return [dict(f, _fila=i + 2) for i, f in enumerate(self._recom)]
+
+    def anadir_recomendaciones(self, filas):
+        self._recom.extend(dict(f) for f in filas)
+
+    def actualizar_recomendaciones(self, cambios):
+        for n, campos in cambios:
+            self._recom[n - 2].update(campos)
 
     def log(self, fila):
         self.logs.append(dict(fila))
@@ -215,6 +241,15 @@ class HojaSoloLectura:
 
     def actualizar_winamax(self, cambios):
         log.info("[simular] %d cuotas de Winamax actualizadas", len(cambios))
+
+    def recomendaciones(self):
+        return self._hoja.recomendaciones() + self._memoria.recomendaciones()
+
+    def anadir_recomendaciones(self, filas):
+        log.info("[simular] %d recomendaciones (no se guardan)", len(filas))
+
+    def actualizar_recomendaciones(self, cambios):
+        log.info("[simular] %d recomendaciones actualizadas", len(cambios))
 
     def log(self, fila):
         self._memoria.log(fila)

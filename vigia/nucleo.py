@@ -194,6 +194,13 @@ class Vigia:
         self.v3 = v3                # vigia.v3.MotorV3 (reglas de dic 2026), o None = reglas viejas
         self._favoritos = {}        # partido -> apuesta FAVORITO avisada hoy (para la doble)
         self._v3_anotados = set()   # partidos con su linea 'v3' ya en vigia_log
+        self._recom_revisadas = False   # 'recomendaciones' reconstruida (una vez)
+        self._combi_t = None        # ultima busqueda de favoritos con tiempo
+        self._combi_patas = {}      # partido -> FAVORITO leido con tiempo, o False si no lo es
+        self._combi_lecturas = {}   # partido -> lecturas gastadas buscando combinadas
+        self._combi_usados = set()  # partidos que ya van en una combinada avisada hoy
+        self._mov_t = None          # ultima vuelta de la regla MOVIMIENTO
+        self._mov_hechos = set()    # partidos ya mirados para MOVIMIENTO
         self._guardados = set()     # partidos con su lectura ya guardada
         self._esperas = {}          # partido -> por que aun no esta listo
         self._cerrados = set()      # partidos que ya empezaron (OddsPapi)
@@ -230,8 +237,14 @@ class Vigia:
         self._dia = fecha
         self._descartados = {}
         self._favoritos = {}
+        self._combi_t, self._combi_patas, self._combi_lecturas = None, {}, {}
         del_dia = self.hoja.log_del_dia(fecha)
         self._avisados = {d.get("partido", "") for d in del_dia if d.get("tipo") == "aviso"}
+        # Patas de las combinadas ya avisadas hoy (por si el vigia se reinicia)
+        self._combi_usados = {c for d in del_dia if d.get("tipo") == "combinada"
+                              for c in str(d.get("partido", "")).split(" | ") if c}
+        self._mov_t = None
+        self._mov_hechos = {d.get("partido", "") for d in del_dia if d.get("tipo") == "movimiento"}
         self._anotados = {d.get("partido", ""): d.get("detalle", "") for d in del_dia
                           if d.get("tipo") == "descartado"}
 
@@ -274,6 +287,10 @@ class Vigia:
                 self.v3.ponerse_al_dia(ahora)
             except Exception:
                 log.exception("v3: error bajando partidos nuevos")
+            try:
+                self._reconstruir_recomendaciones()
+            except Exception:
+                log.exception("No se pudieron reconstruir las recomendaciones")
         dia = dia_jornada(ahora)
         if self.api:
             pendientes = self._ciclo_api(ahora, fecha)
@@ -359,6 +376,17 @@ class Vigia:
     def _ciclo_api(self, ahora, fecha):
         """Una vuelta con OddsPapi. Devuelve cuantos partidos quedan sin empezar."""
         from vigia.frescura import partido_anterior
+        if self.v3 is not None:
+            try:
+                self._combinadas(ahora, fecha)
+            except Exception as e:   # la combinada no tumba el ciclo
+                log.exception("Error buscando combinadas")
+                self._log("error", "combinada", repr(e)[:300])
+            try:
+                self._movimientos(ahora, fecha)
+            except Exception as e:   # tampoco la regla MOVIMIENTO
+                log.exception("Error con la regla MOVIMIENTO")
+                self._log("error", "movimiento", repr(e)[:300])
         listos, pendientes = [], set()
         self._siguientes = set()
         for jornada, lista in self.datos.calendario.items():
@@ -643,17 +671,40 @@ class Vigia:
         hora = (datetime.fromtimestamp(datos["t"], MADRID).strftime("%H:%M")
                 if datos["t"] else "")
         titulo, texto = aviso.componer(n1, n2, ap, v3mod.FAV_EDGE_MIN, hora, queda=queda, info=info)
+        # Lo mismo que el aviso, con todos los datos, para la pestana
+        # 'recomendaciones' (importes recortados al tope como en el aviso)
+        importes = ([a["ev"]["importe"] for a in ap] if queda is None else
+                    aviso.repartir_tope([a["ev"]["importe"] for a in ap[:aviso.MAX_APUESTAS]], queda)
+                    + [a["ev"]["importe"] for a in ap[aviso.MAX_APUESTAS:]])
+        serie = ""
+        try:
+            serie = self.v3.serie_actual() or ""
+        except Exception:
+            pass
+        base = {"fecha": fecha, "hora": ahora.strftime("%H:%M"),
+                "inicio": (datetime.fromtimestamp(datos["t"], MADRID).strftime("%Y-%m-%d %H:%M")
+                           if datos["t"] else ""),
+                "jornada": jornada, "partido": f"{r['j1']} vs {r['j2']}", "j1": r["j1"],
+                "j2": r["j2"], "match_id": datos["id"], "origen": "aviso",
+                "semana": f"{'normal' if regular else 'especial'}" + (f" ({serie})" if serie else ""),
+                "id_base": f"{fecha}-{datos['id']}"}
+        recs = v3mod.filas_recomendacion(ap, importes, P, r["selecciones"], base)
         # Doble con otro FAVORITO de hoy que aun no haya empezado
         fav = next((a for a in ap if a["regla"] == "FAVORITO"), None)
         if fav:
-            fav = dict(fav, texto_corto=texto_seleccion(fav["sel"], n1, n2), t=datos["t"] or 0)
+            rec = next(f for f, a in zip(recs, ap) if a is fav)
+            fav = dict(fav, texto_corto=texto_seleccion(fav["sel"], n1, n2), t=datos["t"] or 0,
+                       id=rec["id"], partido=rec["partido"], inicio=rec["inicio"])
             otro = next((f for c, f in self._favoritos.items()
                          if c != clave and c not in self._cerrados
+                         and c not in self._combi_usados
                          and (f["t"] or 0) > ahora.timestamp() - 60), None)
-            if otro:
+            if otro and clave not in self._combi_usados:
                 linea, _ = v3mod.linea_doble(otro, fav)
                 texto += "\n" + linea
+                recs.append(v3mod.fila_doble(otro, fav, base))
             self._favoritos[clave] = fav
+        self._guardar_recomendaciones(recs)
         enlace = enlace_app(self.aj.app_url, n1, n2)
         self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
                           acciones=[("Abrir en la app", enlace),
@@ -662,6 +713,280 @@ class Vigia:
         self._log("aviso", clave, f"{titulo} | {texto}".replace("\n", " | ")[:500])
         self.hoja.volcar_log()
         log.info("AVISO %s\n%s", titulo, texto)
+
+    # ── combinadas de favoritos con tiempo ─────────────────────────────
+    def _combinadas(self, ahora, fecha):
+        """Cada COMBI_CADA_MIN minutos: lee (una vez) las cuotas de los
+        partidos de hoy que aun tienen tiempo, apunta los FAVORITO y avisa
+        de las dobles / triples que se pueden hacer ya (vigia/v3.py)."""
+        from vigia import oddspapi, v3 as v3mod
+        if not self.api or (self._api_parada and ahora < self._api_parada):
+            return
+        if self._combi_t and (ahora - self._combi_t).total_seconds() < v3mod.COMBI_CADA_MIN * 60 - 5:
+            return
+        self._combi_t = ahora
+        candidatos = []
+        for jornada, lista in self.datos.calendario.items():
+            for p in lista:
+                clave = self._partido(jornada, p)
+                if (p["estado"] == "pendiente" and clave not in self._combi_usados
+                        and clave not in self._cerrados):
+                    candidatos.append((jornada, p, clave))
+        if not candidatos:
+            return
+        por_leer = [c for c in candidatos if c[2] not in self._combi_patas]
+        try:
+            if por_leer and (self._lista is None
+                             or (ahora - self._lista_t).total_seconds() >= v3mod.COMBI_LISTA_MIN * 60):
+                self._lista, self._lista_t = self.api.partidos(ahora), ahora
+        except oddspapi.ErrorOddsPapi as e:
+            log.warning("OddsPapi (combinadas): %s", e)
+            if e.definitivo:
+                self._parar_api(e, ahora, [], fecha, 0)
+            return
+        quedan = False
+        for jornada, p, clave in por_leer:
+            try:
+                pata = self._favorito_con_tiempo(jornada, p, clave, ahora)
+            except oddspapi.ErrorOddsPapi as e:
+                if e.definitivo:
+                    self._parar_api(e, ahora, [], fecha, 0)
+                    return
+                pata = None
+            if pata is None:     # aun no se puede saber (sin cuotas, sin tiempo...)
+                quedan = quedan or self._combi_lecturas.get(clave, 0) < v3mod.COMBI_MAX_LECTURAS
+                continue
+            self._combi_patas[clave] = pata
+        limite = ahora.timestamp() + v3mod.COMBI_MIN_ANTES * 60
+        patas = [x for c, x in self._combi_patas.items()
+                 if x and c not in self._combi_usados and x["t"] >= limite]
+        for grupo in v3mod.agrupar_combinadas(patas, ahora.timestamp(), quedan):
+            self._avisar_combinada(grupo, ahora, fecha)
+
+    def _favorito_con_tiempo(self, jornada, p, clave, ahora):
+        """Lee las cuotas de un partido que aun no empieza (como mucho
+        COMBI_MAX_LECTURAS veces) y devuelve su pata FAVORITO, False si no
+        cumple la regla, o None si aun no se sabe."""
+        from vigia import oddspapi, v3 as v3mod
+        from vigia.boton import DatosNoValidos, decodificar, preparar
+        from vigia.mercados import texto_seleccion
+        from vigia.reglas import cuota_minima
+        db = {v["nombre_original"]: v for v in self.datos.jugadores.values()}
+        n1, n2 = emparejar(p["j1"], list(db)), emparejar(p["j2"], list(db))
+        if not n1 or not n2 or n1 == n2:
+            return False
+        f = oddspapi.buscar_partido(self._lista or [], n1, n2)
+        if f is None or f.get("hasOdds") is False:
+            return None
+        if f.get("statusId") not in (None, 0):
+            return False
+        m = minutos_para_empezar(f, ahora)
+        if m is None or m < v3mod.COMBI_MIN_ANTES:
+            return False
+        n = self._combi_lecturas.get(clave, 0)
+        if n >= v3mod.COMBI_MAX_LECTURAS:
+            return False
+        self._combi_lecturas[clave] = n + 1
+        try:
+            odds = self.api.cuotas(f["fixtureId"])
+        except oddspapi.PartidoEnJuego:
+            return False
+        if odds.get("statusId", 0) != 0:
+            return False
+        try:
+            datos = decodificar(oddspapi.codificar(
+                oddspapi.traducir(odds, f, ahora.timestamp(), self.api.casa)))
+            r = preparar(datos, [n1, n2], [(n1, n2)])
+        except (oddspapi.ErrorOddsPapi, DatosNoValidos):
+            return None
+        P = self.v3.probabilidades(n1, n2, ahora)
+        fav = next((a for a in v3mod.apuestas(P, r["selecciones"], True,
+                                                lambda sel: texto_seleccion(sel, n1, n2))
+                    if a["regla"] == "FAVORITO"), None)
+        if fav is None:
+            return False
+        t = datos["t"] or (ahora.timestamp() + m * 60)
+        inicio = datetime.fromtimestamp(t, MADRID)
+        base = {"fecha": fecha_jornada(ahora), "hora": ahora.strftime("%H:%M"),
+                "inicio": inicio.strftime("%Y-%m-%d %H:%M"), "jornada": jornada,
+                "partido": f"{r['j1']} vs {r['j2']}", "j1": r["j1"], "j2": r["j2"],
+                "match_id": datos["id"], "origen": "combinada", "semana": "",
+                "id_base": f"{fecha_jornada(ahora)}-{datos['id']}-C"}
+        fila = v3mod.filas_recomendacion([fav], [0], P, r["selecciones"], base)[0]
+        fila["regla"] = registro.REGLA_PATA
+        return {"clave": clave, "t": t, "hora": inicio.strftime("%H:%M"), "fila": fila,
+                "id": fila["id"], "partido": fila["partido"], "inicio": fila["inicio"],
+                "cuota": fav["cuota"], "p": fav["p"],
+                "cuota_min": cuota_minima(fav["p"], v3mod.FAV_EDGE_MIN) or fav["cuota"],
+                "texto_corto": texto_seleccion(fav["sel"], n1, n2),
+                "partido_corto": f"{aviso.nombre_corto(n1)}–{aviso.nombre_corto(n2)}"}
+
+    def _avisar_combinada(self, patas, ahora, fecha):
+        """Manda el aviso de una combinada y la apunta en 'recomendaciones'
+        (cada pata como PATA con importe 0 y la combinada con sus ids)."""
+        from vigia import v3 as v3mod
+        # otro vigia (portatil o GitHub) puede haber usado ya alguna pata
+        usados = {c for d in self.hoja.log_del_dia(fecha) if d.get("tipo") == "combinada"
+                  for c in str(d.get("partido", "")).split(" | ") if c}
+        self._combi_usados |= usados
+        if any(p["clave"] in usados for p in patas):
+            return
+        titulo, texto, _, _ = v3mod.texto_combinada(patas)
+        enlace = f"{self.aj.app_url}/?seccion=recomendadas"
+        self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
+                          acciones=[("Ver en la app", enlace)])
+        claves = [p["clave"] for p in patas]
+        self._combi_usados.update(claves)
+        self._log("combinada", " | ".join(claves), f"{titulo} | {texto}".replace("\n", " | ")[:500])
+        self.hoja.volcar_log()
+        base = {"fecha": fecha, "hora": ahora.strftime("%H:%M"), "origen": "combinada",
+                "jornada": patas[0]["fila"].get("jornada", ""), "semana": ""}
+        self._guardar_recomendaciones([p["fila"] for p in patas]
+                                      + [v3mod.fila_combinada(patas, base)])
+        log.info("COMBINADA %s\n%s", titulo, texto)
+
+    # ── regla de prueba MOVIMIENTO (seguir el dinero) ──────────────────
+    def _movimientos(self, ahora, fecha):
+        """Cada MOV_CADA_MIN minutos: los partidos de hoy que empiezan dentro
+        de 40-90 min se miran UNA vez con el historial de cuotas de OddsPapi
+        (1 peticion): si la cuota de ganador o handicap +-1,5 (1,40-2,50) ha
+        bajado desde la apertura, aviso de 2,5 EUR."""
+        from vigia import oddspapi, v3 as v3mod
+        if (not self.api or not hasattr(self.api, "historico")
+                or (self._api_parada and ahora < self._api_parada)):
+            return
+        if self._mov_t and (ahora - self._mov_t).total_seconds() < v3mod.MOV_CADA_MIN * 60 - 5:
+            return
+        self._mov_t = ahora
+        lista = None
+        for jornada, partidos in self.datos.calendario.items():
+            for p in partidos:
+                clave = self._partido(jornada, p)
+                if p["estado"] != "pendiente" or clave in self._mov_hechos or clave in self._cerrados:
+                    continue
+                if lista is None:
+                    if self._lista is None or (ahora - self._lista_t).total_seconds() >= 3600:
+                        try:
+                            self._lista, self._lista_t = self.api.partidos(ahora), ahora
+                        except oddspapi.ErrorOddsPapi as e:
+                            log.warning("OddsPapi (movimiento): %s", e)
+                            return
+                    lista = self._lista or []
+                try:
+                    self._movimiento(jornada, p, clave, ahora, fecha, lista)
+                except oddspapi.ErrorOddsPapi as e:
+                    self._mov_hechos.add(clave)
+                    log.warning("OddsPapi (movimiento, %s): %s", clave, e)
+                    if e.definitivo:
+                        # p. ej. el plan no deja leer el historial: se apaga la
+                        # regla hasta que el vigia arranque otra vez (sin tocar
+                        # los avisos normales)
+                        self._mov_t = ahora + timedelta(hours=12)
+                        self._log("error", "movimiento", f"regla apagada: {e}"[:300])
+                        return
+
+    def _movimiento(self, jornada, p, clave, ahora, fecha, lista):
+        """Un partido de la regla MOVIMIENTO (ver _movimientos)."""
+        from vigia import oddspapi, v3 as v3mod
+        from vigia.boton import DatosNoValidos, decodificar, preparar
+        from vigia.mercados import texto_seleccion
+        db = {v["nombre_original"]: v for v in self.datos.jugadores.values()}
+        n1, n2 = emparejar(p["j1"], list(db)), emparejar(p["j2"], list(db))
+        if not n1 or not n2 or n1 == n2:
+            self._mov_hechos.add(clave)
+            return
+        f = oddspapi.buscar_partido(lista, n1, n2)
+        if f is None or f.get("hasOdds") is False:
+            return
+        if f.get("statusId") not in (None, 0):
+            self._mov_hechos.add(clave)
+            return
+        m = minutos_para_empezar(f, ahora)
+        if m is None or m < v3mod.MOV_ANTES_MIN[0]:
+            self._mov_hechos.add(clave)     # ya no da tiempo
+            return
+        if m > v3mod.MOV_ANTES_MIN[1]:
+            return                          # aun es pronto: se mira mas tarde
+        self._mov_hechos.add(clave)
+        hist = self.api.historico(f["fixtureId"])
+        odds_ahora, primera = oddspapi.de_historico(hist, "ultima", self.api.casa)
+        odds_apertura, _ = oddspapi.de_historico(hist, "apertura", self.api.casa)
+        try:
+            abierta = datetime.fromisoformat(primera.replace("Z", "+00:00"))
+        except ValueError:
+            return
+        if (ahora - abierta).total_seconds() < v3mod.MOV_ABIERTA_MIN * 60:
+            return
+        try:
+            datos = decodificar(oddspapi.codificar(
+                oddspapi.traducir(odds_ahora, f, ahora.timestamp(), self.api.casa)))
+            datos0 = decodificar(oddspapi.codificar(
+                oddspapi.traducir(odds_apertura, f, ahora.timestamp(), self.api.casa)))
+            r = preparar(datos, [n1, n2], [(n1, n2)])
+            r0 = preparar(datos0, [n1, n2], [(n1, n2)])
+        except (oddspapi.ErrorOddsPapi, DatosNoValidos):
+            return
+        P = self.v3.probabilidades(n1, n2, ahora)
+        ap = v3mod.apuestas_movimiento(r["selecciones"], r0["selecciones"], P,
+                                       lambda sel: texto_seleccion(sel, n1, n2))
+        if not ap:
+            return
+        inicio = datetime.fromtimestamp(datos["t"], MADRID) if datos["t"] else None
+        titulo, texto = v3mod.texto_movimiento(n1, n2, inicio.strftime("%H:%M") if inicio else "", ap)
+        enlace = enlace_app(self.aj.app_url, n1, n2)
+        from vigia.boton import enlace_web_winamax
+        self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
+                          acciones=[("Abrir en la app", enlace),
+                                    ("Winamax", enlace_web_winamax(datos["id"]))])
+        self._log("movimiento", clave, f"{titulo} | {texto}".replace("\n", " | ")[:500])
+        self.hoja.volcar_log()
+        serie = ""
+        try:
+            serie = self.v3.serie_actual() or ""
+        except Exception:
+            pass
+        regular = v3mod.es_regular(serie)
+        base = {"fecha": fecha, "hora": ahora.strftime("%H:%M"),
+                "inicio": inicio.strftime("%Y-%m-%d %H:%M") if inicio else "",
+                "jornada": jornada, "partido": f"{r['j1']} vs {r['j2']}", "j1": r["j1"],
+                "j2": r["j2"], "match_id": datos["id"], "origen": "aviso",
+                "semana": f"{'normal' if regular else 'especial'}" + (f" ({serie})" if serie else ""),
+                "id_base": f"{fecha}-{datos['id']}-M"}
+        filas = v3mod.filas_recomendacion(ap, [a["ev"]["importe"] for a in ap], P,
+                                          r["selecciones"], base)
+        for fila, a in zip(filas, ap):
+            fila.update(cuota_min="", cuota_apertura=a["cuota_apertura"])
+        self._guardar_recomendaciones(filas)
+        log.info("MOVIMIENTO %s\n%s", titulo, texto)
+
+    def _guardar_recomendaciones(self, filas):
+        """Apunta en 'recomendaciones' las apuestas de un aviso (si la hoja
+        la tiene; un fallo aqui no impide el aviso)."""
+        anadir = getattr(self.hoja, "anadir_recomendaciones", None)
+        if not filas or anadir is None:
+            return
+        try:
+            anadir(filas)
+        except Exception as e:
+            log.exception("No se pudieron guardar las recomendaciones")
+            self._log("error", filas[0].get("partido", ""), f"recomendaciones: {e!r}"[:300])
+
+    def _reconstruir_recomendaciones(self):
+        """Una vez por arranque: si la pestana 'recomendaciones' esta vacia,
+        la llena con lo que el vigia recomendo antes de existir (desde el 8
+        de diciembre, sacado de sus lecturas en cuotas_winamax)."""
+        if self._recom_revisadas:
+            return
+        self._recom_revisadas = True
+        leer = getattr(self.hoja, "recomendaciones", None)
+        if leer is None or leer():
+            return
+        from vigia import v3 as v3mod
+        filas = v3mod.reconstruir_recomendaciones(self.hoja.filas_winamax(), self.v3)
+        if filas:
+            self.hoja.anadir_recomendaciones(filas)
+            self._log("recomendaciones", "", f"{len(filas)} reconstruidas desde el "
+                                             f"{v3mod.DESDE_V3[0]} {v3mod.DESDE_V3[1]}")
 
     def _guardar_lectura(self, datos, r, calc, banca, info, d1, d2, fecha):
         """Guarda la lectura en cuotas_winamax (solo partidos fiables, como
@@ -733,6 +1058,51 @@ class Vigia:
         return {"previos_j1": partidos_previos(semana, f["j1"], jornada, orden),
                 "previos_j2": partidos_previos(semana, f["j2"], jornada, orden)}
 
+    def _liquidar_recomendaciones(self, cache, hoy):
+        """Resultado, marcador y beneficio de las recomendaciones de los
+        ultimos 7 dias cuyos partidos han terminado; las dobles, cuando
+        estan sus dos apuestas."""
+        leer = getattr(self.hoja, "recomendaciones", None)
+        if leer is None:
+            return 0
+        filas = leer()
+        hace_7 = (hoy - timedelta(days=7)).isoformat()
+        por_id = {f.get("id"): f for f in filas}
+        cambios, n = [], 0
+        for f in filas:
+            if (f.get("resultado") in ("ganada", "perdida") or f.get("regla") in registro.COMBINADAS
+                    or not f.get("seleccion_json") or str(f.get("fecha", "")) < hace_7):
+                continue
+            r = self._partido_real(f, cache)
+            if not r:
+                continue
+            cp, jornada, _ = r
+            real = self._resultado_real(f, cache)
+            ok = reglas.acierta(registro.seleccion(f), *real)
+            if ok is None:
+                continue
+            res = "ganada" if ok else "perdida"
+            campos = {"resultado": res,
+                      "marcador": f"{real[0]}-{real[1]} · 180s {real[2]}-{real[3]}",
+                      "beneficio": round(registro.beneficio_recomendacion(dict(f, resultado=res)), 2)}
+            if not str(f.get("n_partido", "")).strip():
+                campos.update(jornada=f.get("jornada") or jornada, n_partido=cp["orden"] + 1)
+            f.update(campos)
+            cambios.append((f["_fila"], campos))
+            n += 1
+        for f in filas:
+            if f.get("regla") not in registro.COMBINADAS or f.get("resultado") in ("ganada", "perdida"):
+                continue
+            res = registro.resultado_doble(f, por_id)
+            if res:
+                campos = {"resultado": res,
+                          "beneficio": round(registro.beneficio_recomendacion(dict(f, resultado=res)), 2)}
+                cambios.append((f["_fila"], campos))
+                n += 1
+        if cambios:
+            self.hoja.actualizar_recomendaciones(cambios)
+        return n
+
     def liquidar(self):
         """Apunta el resultado de las apuestas (pestana alertas: resultado y
         beneficio) y de las cuotas guardadas con el boton (cuotas_winamax)
@@ -766,6 +1136,11 @@ class Vigia:
                 n += 1
             if campos:
                 self.hoja.actualizar_alerta(f["_fila"], campos)
+
+        try:
+            n += self._liquidar_recomendaciones(cache, hoy)
+        except Exception:
+            log.exception("Error apuntando resultados de recomendaciones")
 
         # Cuotas de Winamax guardadas con el boton: todas en una peticion
         cambios, n_wm = [], 0
