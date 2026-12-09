@@ -5,11 +5,13 @@ puestos, mediante parametros de la URL:
 
     ?seccion=value&j1=<J1>&j2=<J2>     aviso del vigia (J1 = primero del cartel)
     ?seccion=value&wm=<base64url>      boton "Modus value" (cuotas de Winamax)
-    ?seccion=apuestas                  pestana Apuestas (vale tambien ?seccion=alertas)
+    ?seccion=apuestas                  Apuestas: lo que te recomienda el vigia
+                                       (valen tambien ?seccion=alertas y ?seccion=recomendadas)
 
 La logica de value (probabilidades, 🟢, importe, tope) es la de siempre: la
 de la app. Este modulo solo rellena las casillas y anade un panel con todas
-las cuotas recibidas y el boton para apuntar la apuesta.
+las cuotas recibidas y las apuestas con valor (sin apuntarlas: las que
+cuentan son las que recomienda el vigia, en la seccion Apuestas).
 """
 
 import html as html_mod
@@ -26,12 +28,11 @@ from vigia import reglas
 from vigia.boton import (VERSION_BOTON, DatosNoValidos, casilla, decodificar, preparar,
                          seleccion_de_casilla)
 from vigia.cuotas import evaluar_cuotas
-from vigia.registro import (estado_partido, fiable, gastado_del_dia, motivo_poco_fiable,
-                            tope_del_dia)
+from vigia.registro import fiable, motivo_poco_fiable
 from vigia.nombres import emparejar
 
 SECCION_DE_PARAM = {"value": "💰 VALUE BETS", "apuestas": "🎟️ APUESTAS",
-                    "alertas": "🎟️ APUESTAS"}
+                    "alertas": "🎟️ APUESTAS", "recomendadas": "🎟️ APUESTAS"}
 _PREFIJOS_CASILLAS = ("vic_", "180_", "mas_", "hcap_", "legs_")
 OPCION_MANUAL = "— Selección manual —"
 MADRID = ZoneInfo("Europe/Madrid")   # el servidor de Streamlit Cloud va en UTC
@@ -549,8 +550,7 @@ def _cuotas_de_casillas():
 
 def render_apuestas_valor(j1, j2, j1_sel, j2_sel):
     """Las apuestas con valor del partido (cuotas escritas a mano o leidas
-    con el boton), con cuanto apostar segun tus reglas y los botones para
-    marcar si la has hecho o no."""
+    con el boton) y cuanto apostar segun tus reglas."""
     cuotas_sel = _cuotas_de_casillas()
     w = st.session_state.get("wm_partido")
     if w and (w["j1"], w["j2"]) == (j1_sel, j2_sel):
@@ -566,43 +566,31 @@ def render_apuestas_valor(j1, j2, j1_sel, j2_sel):
                 "apostar y cuánto.")
         return
     st.markdown(_CSS, unsafe_allow_html=True)
+    w = st.session_state.get("wm_partido")
+    if w and (w["j1"], w["j2"]) == (j1_sel, j2_sel):
+        _aviso_partido_anterior(j1_sel, j2_sel, completo=False)
+    # Lo mismo que el vigia: modelo v3 y reglas de ahora (si hay historial)
+    if _apuestas_vigia(j1_sel, j2_sel, cuotas_sel):
+        return
 
     calc = calcular_partido(j1, j2, j1_saca_primero=True)
     banca = banca_app()
     filas = evaluar_cuotas(calc, cuotas_sel, j1_sel, j2_sel, banca=banca)
     apostables = [f for f in filas if f["ev"]["importe"] > 0]
 
-    # Tope de hoy y lo ya apuntado en este partido
-    fecha = fecha_jornada_madrid()
-    from alertas_ui import cargar_alertas
-    alertas, err = cargar_alertas()
-    if alertas is None:
-        alertas = []
-        if es_admin():
-            st.caption(f"⚠️ No puedo leer la pestaña alertas del Sheets ({err}): no se podrá marcar.")
-    gastado = gastado_del_dia(alertas, fecha)
-    marcadas, _ = estado_partido(alertas, fecha, j1_sel, j2_sel)
-    tope = tope_del_dia(alertas)
-    queda = max(0.0, tope - gastado)
-    n_partido = sum(1 for e in marcadas.values() if e != "no apostada")
-    w = st.session_state.get("wm_partido")
-    if w and (w["j1"], w["j2"]) == (j1_sel, j2_sel):
-        _aviso_partido_anterior(j1_sel, j2_sel, completo=False)
-    st.caption(f"💶 Importe: ¼ de Kelly sobre tu banca de {_eur(banca)} ({_eur(reglas.BANCA_INICIAL)} "
-               "+ tu beneficio real), al múltiplo de 5 € más cercano, entre 5 y 15 €. "
-               "Pesan el edge y la probabilidad: con el mismo edge, más a las cuotas bajas. "
-               "Más de 5 € solo si es 🟢 y la cuota es de 4,00 o menos.")
-    st.markdown(f"<div class='ap-tope'><span>Hoy: {_eur(gastado)} de "
-                f"{_eur(tope)}</span><span>Quedan {_eur(queda)}</span>"
-                f"<span>En este partido: {n_partido}</span></div>", unsafe_allow_html=True)
+    # Sin historial v3 de algun jugador: las reglas de antes (solo se ve que
+    # tiene valor y cuanto; las apuestas que cuentan son las del vigia)
+    st.caption(f"💶 Importe: ¼ de Kelly sobre tu banca de {_eur(banca)}, al múltiplo de 5 € "
+               "más cercano, entre 5 y 15 €. Pesan el edge y la probabilidad: con el mismo "
+               "edge, más a las cuotas bajas. Más de 5 € solo si es 🟢 y la cuota es de 4,00 "
+               "o menos. Las apuestas que te recomienda el vigía están en 🎟️ Apuestas.")
 
     if not apostables:
         st.info(f"Ninguna cuota llega al {reglas.EDGE_MIN*100:.0f} % de edge "
                 f"({(reglas.EDGE_MIN + reglas.EDGE_EXTRA_MERCADO['mas_180'])*100:.0f} % en "
                 "quién hace más 180s): no hay apuesta en este partido.")
-    for i, f in enumerate(apostables):
-        _tarjeta(f, i, alertas, fecha, j1, j2, j1_sel, j2_sel, queda)
-    _apuntar_no_recomendada(filas, apostables, alertas, fecha, j1, j2, j1_sel, j2_sel, queda)
+    for f in apostables:
+        _tarjeta(f)
     casi = [f for f in filas if f["ev"]["verde"] and not f["ev"]["importe"]]
     if casi:
         st.caption("🟢 También con value, pero sin llegar al edge exigido "
@@ -616,124 +604,74 @@ def render_apuestas_valor(j1, j2, j1_sel, j2_sel):
                    "pero con volatilidad alta el modelo acierta menos.")
 
 
-def _apuntar_no_recomendada(filas, apostables, alertas, fecha, j1, j2, j1_sel, j2_sel, queda):
-    """Apuntar como apostada una cuota que no pasa el filtro (la decides tu).
-    Se guarda con importe recomendado 0 y tu importe en importe_real: cuenta
-    en tus apuestas (tope, beneficio real), no en las estadisticas del
-    modelo."""
-    if not es_admin():
-        return
-    claves = {f["clave"] for f in apostables}
-    otras = [f for f in filas if f["clave"] not in claves]
-    if not otras:
-        return
-    with st.expander("➕ Apuntar una apuesta no recomendada"):
-        st.caption("Para apostar por tu cuenta algo que no pasa el filtro. Se apunta como "
-                   "apostada con tu importe: cuenta en tus apuestas (tope y beneficio real), "
-                   "pero no en las estadísticas del modelo.")
-        i = st.selectbox(
-            "Apuesta", range(len(otras)), key="man_sel",
-            format_func=lambda k: (f"{otras[k]['texto']} · {otras[k]['nombre_mercado']} @"
-                                   f"{_num(otras[k]['cuota'])} · edge "
-                                   f"{otras[k]['ev']['edge']*100:+.1f} %"))
-        f = otras[i]
-        imp = st.number_input("Importe (€)", min_value=0.5, step=0.5, value=5.0, key="man_imp")
-        previa = _fila_apuntada(alertas, fecha, j1_sel, j2_sel, f["clave"])
-        if previa is not None and previa.get("estado") == "apostada":
-            st.caption("✅ Ya la tienes apuntada como apostada (puedes cambiar el importe en "
-                       "🎟️ Apuestas).")
-            return
-        if imp > queda + 1e-9:
-            st.caption(f"⚠️ {_eur(imp)} supera lo que queda del tope de hoy ({_eur(queda)}).")
-        if st.button(f"✅ Apostar {_eur(imp)}", key="man_ok", type="primary"):
-            _guardar(f, "apostada", 0.0, imp, fecha, j1, j2, j1_sel, j2_sel)
-
-
-def _fila_apuntada(alertas, fecha, j1_sel, j2_sel, clave):
-    """La alerta de hoy de esta seleccion en este partido, o None."""
+def _apuestas_vigia(j1_sel, j2_sel, cuotas_sel):
+    """Tarjetas con las apuestas que haria el vigia con estas cuotas (modelo
+    v3 y reglas de vigia/v3.py). False si el modelo v3 no tiene historial
+    de los dos jugadores (entonces se usan las reglas de antes)."""
     import json
-    previa = None
-    for a in alertas or []:
-        try:
-            sel = json.loads(a.get("seleccion_json") or "{}")
-        except ValueError:
-            continue
-        if (a.get("fecha") == fecha and a.get("tipo_aviso") == "apuesta"
-                and json.dumps(sel, sort_keys=True) == clave
-                and {a.get("j1"), a.get("j2")} == {j1_sel, j2_sel}):
-            previa = a
-    return previa
+    try:
+        from modelo import v3 as mv
+        from vigia import v3 as v3mod
+        from vigia.mercados import texto_seleccion
+        m = v3mod.motor_compartido(ponerse_al_dia=False)
+        if m is None:
+            return False
+        P = m.probabilidades(j1_sel, j2_sel)
+        if min(P["rasgos"]["n1"], P["rasgos"]["n2"]) < mv.MIN_PARTIDOS:
+            return False
+        regular = v3mod.es_regular(m.serie_actual())
+    except Exception:
+        return False
+    unicas = {}
+    for sel, cuota, _ in cuotas_sel:       # la de Winamax pisa a la escrita a mano
+        if cuota and cuota > 1:
+            unicas[json.dumps(sel, sort_keys=True)] = {"sel": sel, "cuota": cuota}
+    ap = v3mod.apuestas(P, list(unicas.values()), regular,
+                        lambda sel: texto_seleccion(sel, j1_sel, j2_sel))
+    semana = "normal" if regular else "especial: solo cuenta la regla del favorito"
+    st.caption(f"🧠 Con el modelo v3 y las reglas del vigía (semana {semana}). Favorito "
+               "(cuota ≤ 1,40 y el modelo de acuerdo) 5 €; reglas de prueba 🧪 2,5 €. "
+               "Lo que te avisa el vigía queda en 🎟️ Apuestas.")
+    if not ap:
+        st.info("Ninguna de estas cuotas cumple las reglas del vigía: no hay apuesta en este partido.")
+        return True
+    esc = html_mod.escape
+    for a in ap:
+        minima = reglas.cuota_minima(a["p"], a["ev"].get("edge_exigido", 0.0))
+        st.markdown(
+            f"<div class='ap-card {'' if a['regla'] == 'FAVORITO' else 'amarillo'}'>"
+            f"<div class='ap-top'><div><div class='ap-sel'>{esc(a['texto'])}</div>"
+            f"<div class='ap-mer'>Regla {esc(v3mod.ETIQUETAS[a['regla']])}</div></div>"
+            f"<div class='ap-eur'>{_eur(a['ev']['importe'])}<small>RECOMENDADO</small></div></div>"
+            f"<div class='ap-datos'>"
+            f"<div><b>{_num(a['cuota'])}</b><span>Cuota</span></div>"
+            f"<div><b>{a['p']*100:.1f} %</b><span>Modelo</span></div>"
+            f"<div><b>{_num(minima) if minima else '—'}</b><span>Aguanta hasta</span></div>"
+            f"<div><b class='pos'>{a['ev']['edge']*100:+.1f} %</b><span>Edge</span></div>"
+            f"</div></div>", unsafe_allow_html=True)
+    return True
 
 
-def _tarjeta(f, i, alertas, fecha, j1, j2, j1_sel, j2_sel, queda):
-    from alertas_ui import popover_importe
-    from vigia.registro import importe_apostado
+def _tarjeta(f):
+    """Tarjeta de una apuesta con valor (sin botones: ya no se apuntan tus
+    apuestas a mano)."""
     ev = f["ev"]
-    fila = _fila_apuntada(alertas, fecha, j1_sel, j2_sel, f["clave"])
-    estado = fila.get("estado") if fila else None
-    # Recomendado: el del edge recortado al tope (con el tope agotado no hay
-    # recomendado, pero puedes apostar igual poniendo tu el importe)
-    recomendado, motivo = reglas.apuntar(alertas, fecha, j1_sel, j2_sel, ev)
-    importe = importe_apostado(fila) if estado in ("apostada", "pendiente") else recomendado
-    clase = ("" if ev["verde"] else "amarillo") if estado != "no apostada" else "gris"
+    clase = "" if ev["verde"] else "amarillo"
     etiqueta = "🟢 " if ev["verde"] else ""
-    eur_txt = _eur(importe) if importe else "—"
-    rotulo = "APOSTADO" if estado in ("apostada", "pendiente") else "RECOMENDADO"
-    if estado == "apostada":
-        est = "<div class='ap-estado' style='color:#15803d'>✅ Apostada</div>"
-    elif estado == "no apostada":
-        est = "<div class='ap-estado' style='color:#64748b'>❌ No apostada</div>"
-    elif estado == "pendiente":
-        est = "<div class='ap-estado' style='color:#b45309'>⏳ Apuntada, sin marcar</div>"
-    elif not recomendado:
-        est = (f"<div class='ap-estado' style='color:#64748b'>Sin importe recomendado: "
-               f"{motivo}. Si aun así quieres, pon tú el importe.</div>")
-    else:
-        est = ""
+    eur_txt = _eur(ev["importe"]) if ev["importe"] else "—"
     esc = html_mod.escape
     st.markdown(
         f"<div class='ap-card {clase}'><div class='ap-top'><div>"
         f"<div class='ap-sel'>{etiqueta}{esc(f['texto'])}</div>"
         f"<div class='ap-mer'>{esc(f['nombre_mercado'])}"
         f"{' · cuota de Winamax' if f['origen'] == 'winamax' else ''}</div></div>"
-        f"<div class='ap-eur'>{eur_txt}<small>{rotulo}</small></div></div>"
+        f"<div class='ap-eur'>{eur_txt}<small>RECOMENDADO</small></div></div>"
         f"<div class='ap-datos'>"
         f"<div><b>{_num(f['cuota'])}</b><span>Cuota</span></div>"
         f"<div><b>{f['p']*100:.1f} %</b><span>Modelo</span></div>"
         f"<div><b>{_num(f['justa'])}</b><span>Cuota justa</span></div>"
         f"<div><b class='pos'>{ev['edge']*100:+.1f} %</b><span>Edge</span></div>"
-        f"</div>{est}</div>", unsafe_allow_html=True)
-
-    if not es_admin():
-        return
-    if estado == "apostada":
-        # Ya apostada: se puede cambiar el importe o corregir a "no apostada"
-        c1, c2 = st.columns(2)
-        with c1.popover("✏️ Cambiar importe", use_container_width=True):
-            popover_importe(fila, f"vb_{i}")
-        if c2.button("❌ No la aposté", key=f"ap_no_{i}", use_container_width=True):
-            _guardar(f, "no apostada", ev["importe"], None, fecha, j1, j2, j1_sel, j2_sel)
-        st.write("")
-        return
-    # Sin apostar: el importe lo eliges tu (por defecto, el recomendado)
-    base = recomendado or ev["importe"]
-    c0, c1, c2 = st.columns(3)
-    elegido = c0.number_input("Importe (€)", min_value=0.5, step=0.5, value=float(base),
-                              key=f"ap_imp_{i}",
-                              help=f"Recomendado: {_eur(base)}. Si lo cambias, solo cuenta "
-                                   "para tus apuestas (tope y beneficio real); las "
-                                   "estadísticas del modelo siguen con el recomendado.")
-    c1.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-    c2.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-    if c1.button(f"✅ Apostar {_eur(elegido)}", key=f"ap_si_{i}", use_container_width=True,
-                 type="primary"):
-        _guardar(f, "apostada", base, elegido, fecha, j1, j2, j1_sel, j2_sel)
-    if c2.button("❌ No la apuesto", key=f"ap_no_{i}", use_container_width=True,
-                 disabled=estado == "no apostada"):
-        _guardar(f, "no apostada", base, None, fecha, j1, j2, j1_sel, j2_sel)
-    if elegido > queda + 1e-9:
-        st.caption(f"⚠️ {_eur(elegido)} supera lo que queda del tope de hoy ({_eur(queda)}).")
-    st.write("")
+        f"</div></div>", unsafe_allow_html=True)
 
 
 def _guardar_lectura(w, datos, calc, j1, j2, j1_sel, j2_sel):
@@ -792,50 +730,3 @@ def _vol_num(v):
     return round(float(str(v).replace(",", ".")), 2) if nivel_volatilidad(v) else ""
 
 
-def _guardar(f, estado, importe, importe_real, fecha, j1, j2, j1_sel, j2_sel):
-    """Apunta la seleccion en la pestana alertas con el estado elegido.
-    importe = el recomendado (para las estadisticas); importe_real = lo que
-    de verdad apostaste (None = no cambiarlo; si coincide con el
-    recomendado se deja vacio)."""
-    import json
-    from alertas_ui import anadir_alerta, cargar_alertas, marcar_estado
-    w = st.session_state.get("wm_partido") or {}
-    datos = w.get("datos") or {}
-    alertas, _ = cargar_alertas()
-    previa = _fila_apuntada(alertas, fecha, j1_sel, j2_sel, f["clave"])
-    real = None
-    if importe_real is not None:
-        rec = float(str((previa or {}).get("importe") or importe).replace(",", "."))
-        real = "" if abs(importe_real - rec) < 1e-9 else importe_real
-    if previa is not None:
-        ok, error = marcar_estado(previa, estado, real)
-    else:
-        ahora = datetime.now(MADRID)
-        info = datos_partido(j1_sel, j2_sel) or {}
-        jornada, n_partido = info.get("jornada", ""), info.get("n_partido", "")
-        gastado = gastado_del_dia(alertas or [], fecha)
-        ok, error = anadir_alerta({
-            "id": f"{fecha}-{j1_sel}-{j2_sel}-{f['texto']}", "fecha": fecha,
-            "hora": ahora.strftime("%H:%M"), "partido": f"{j1_sel} vs {j2_sel}",
-            "j1": j1_sel, "j2": j2_sel,
-            # El numero (no solo el nivel): lo usa el seguimiento por mercado
-            "vol_j1": _vol_num(j1.get("volatilidad")),
-            "vol_j2": _vol_num(j2.get("volatilidad")),
-            "mercado": f["nombre_mercado"], "seleccion": f["texto"],
-            "cuota": f["cuota"], "p_modelo": round(f["p"], 4),
-            "edge": round(f["ev"]["edge"], 4), "margen": round(f["ev"]["margen"], 4),
-            "verde": "🟢" if f["ev"]["verde"] else "", "importe": importe,
-            "importe_real": real or "",
-            "tope_restante": max(0.0, tope_del_dia(alertas or []) - gastado
-                                 - ((real or importe) if estado == "apostada" else 0)),
-            "estado": estado, "resultado": "", "beneficio": "",
-            "tipo_aviso": "apuesta",
-            "inicio": (datetime.fromtimestamp(datos["t"], MADRID).strftime("%Y-%m-%d %H:%M")
-                       if datos.get("t") else ""),
-            "match_id": datos.get("id", ""), "jornada": jornada, "n_partido": n_partido,
-            "orden_j1": w.get("orden", "cartel"),
-            "seleccion_json": json.dumps(f["sel"], ensure_ascii=False),
-        })
-    if ok:
-        st.rerun()
-    st.error(f"❌ No se pudo guardar: {error}")

@@ -533,6 +533,30 @@ def render_alertas():
     _estadisticas_winamax()
 
 
+def archivar_alertas():
+    """Pasa todas las filas de 'alertas' (tus apuestas apuntadas a mano) a
+    la pestana 'alertas_archivo' y deja 'alertas' solo con la cabecera.
+    (ok, texto)"""
+    ws, err = _hoja_alertas()
+    if ws is None:
+        return False, err
+    try:
+        valores = ws.get_all_values()
+        filas = [f for f in valores[1:] if any(str(v).strip() for v in f)]
+        if not filas:
+            return True, "No había apuestas apuntadas."
+        arch, err = _pestana("alertas_archivo", valores[0])
+        if arch is None:
+            return False, err
+        arch.append_rows(filas, value_input_option="RAW")
+        from gspread.utils import rowcol_to_a1
+        ws.batch_clear([f"A2:{rowcol_to_a1(len(valores), max(len(valores[0]), 1))}"])
+    except Exception as e:
+        return False, f"No se pudieron archivar: {e}"
+    cargar_alertas.clear()
+    return True, f"{len(filas)} apuestas movidas a la pestaña «alertas_archivo»."
+
+
 def _tabla(filas):
     cols = ["fecha", "hora", "partido", "mercado", "seleccion", "cuota",
             "p_modelo", "edge", "verde", "importe", "importe_real", "estado",

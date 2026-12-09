@@ -126,28 +126,60 @@ except Exception:
 # pagina y habia que cerrarla a mano cada vez. Ahora el menu va en la
 # pagina, siempre visible. La barra lateral queda para el estado de la
 # jornada, el refresco y el modo administrador.
-SECCIONES = ["🔴 LIVE", "💰 VALUE BETS", "📊 RESULTADOS Y ESTADÍSTICAS",
-             "📈 SEGUIMIENTO", "📚 HISTÓRICO", "🎟️ APUESTAS"]
+SECCIONES = ["🔴 LIVE", "💰 VALUE BETS", "🎟️ APUESTAS", "📊 ANÁLISIS", "📈 SEGUIMIENTO"]
 # Etiquetas del menu: iconos sencillos (Material) en vez de emojis
 _MENU = {"🔴 LIVE": ":material/sensors: Live",
          "💰 VALUE BETS": ":material/payments: Value Bets",
-         "📊 RESULTADOS Y ESTADÍSTICAS": ":material/leaderboard: Resultados",
+         "📊 ANÁLISIS": ":material/insights: Análisis",
          "📈 SEGUIMIENTO": ":material/monitoring: Seguimiento",
-         "📚 HISTÓRICO": ":material/history: Histórico",
          "🎟️ APUESTAS": ":material/confirmation_number: Apuestas"}
+# Secciones con subpestanas: seccion -> (key del selector, subpestanas, etiquetas)
+SUBPESTANAS = {
+    "📊 ANÁLISIS": ("sub_seg_dia_analisis",
+                   ["📊 RESULTADOS Y ESTADÍSTICAS", "📚 HISTÓRICO"],
+                   {"📊 RESULTADOS Y ESTADÍSTICAS": ":material/leaderboard: Resultados",
+                    "📚 HISTÓRICO": ":material/history: Histórico de jugadores"}),
+    "📈 SEGUIMIENTO": ("sub_seg_dia_seguimiento",
+                      ["🎯 REGLAS DE AHORA", "📈 MODELO"],
+                      {"🎯 REGLAS DE AHORA": ":material/rule: Seguimiento apuestas",
+                       "📈 MODELO": ":material/monitoring: Seguimiento del modelo"}),
+}
+# Nombres de antes (estado guardado o enlaces) -> (seccion, subpestana)
+_ANTIGUAS = {"📊 RESULTADOS Y ESTADÍSTICAS": ("📊 ANÁLISIS", "📊 RESULTADOS Y ESTADÍSTICAS"),
+             "📚 HISTÓRICO": ("📊 ANÁLISIS", "📚 HISTÓRICO"),
+             "🧠 RECOMENDADAS": ("🎟️ APUESTAS", None)}
 # Enlaces del aviso del vigia y del boton "Modus value" (?seccion=value...)
 from cuotas_url import aplicar_parametros_url
 aplicar_parametros_url()
+if st.session_state.get("_ultima_seccion") not in SECCIONES:
+    st.session_state["_ultima_seccion"] = SECCIONES[0]
+if st.session_state.get("seccion") in _ANTIGUAS:          # enlaces o estado antiguos
+    _sec, _sub = _ANTIGUAS[st.session_state["seccion"]]
+    st.session_state["seccion"] = _sec
+    if _sub:
+        st.session_state[SUBPESTANAS[_sec][0]] = _sub
 if st.session_state.get("seccion") not in SECCIONES:
-    st.session_state["seccion"] = st.session_state.get("_ultima_seccion", SECCIONES[0])
+    st.session_state["seccion"] = st.session_state["_ultima_seccion"]
 opcion_principal = st.segmented_control(
     "Sección", SECCIONES, format_func=_MENU.get, key="seccion",
     label_visibility="collapsed",
 )
 # Pulsar la seccion ya activa la deselecciona: nos quedamos en la misma
 if not opcion_principal:
-    opcion_principal = st.session_state.get("_ultima_seccion", SECCIONES[0])
+    opcion_principal = st.session_state["_ultima_seccion"]
 st.session_state["_ultima_seccion"] = opcion_principal
+# Lo que se pinta: la seccion o su subpestana (solo se ejecuta la elegida,
+# no todas, para no leer de Google lo que no se ve)
+seccion = opcion_principal
+if opcion_principal in SUBPESTANAS:
+    _key, _subs, _etq = SUBPESTANAS[opcion_principal]
+    if st.session_state.get(_key) not in _subs:
+        st.session_state[_key] = st.session_state.get("_ultima_" + _key, _subs[0])
+    seccion = st.segmented_control(
+        opcion_principal, _subs, format_func=_etq.get, key=_key,
+        label_visibility="collapsed",
+    ) or st.session_state.get("_ultima_" + _key, _subs[0])
+    st.session_state["_ultima_" + _key] = seccion
 
 # Aspecto del menu: pildoras arriba, fijas al bajar por la pagina. En el movil,
 # barra flotante abajo con las 5 secciones (icono encima del nombre) y la activa
@@ -346,7 +378,7 @@ if es_admin() and st.sidebar.button(
             st.sidebar.error(f"❌ Error: {str(e)}")
             st.sidebar.info("📝 Verifica que el script esté publicado como web app")
 
-if "🔴 LIVE" in opcion_principal:
+if "🔴 LIVE" in seccion:
     st.title("🔴 LIVE")
     jornada_actual, url_actual, es_activa = get_jornada_actual()
 
@@ -535,10 +567,10 @@ if "🔴 LIVE" in opcion_principal:
                 render_clasificacion_grupo(g)
                 st.markdown("")
 
-elif "💰 VALUE BETS" in opcion_principal:
+elif "💰 VALUE BETS" in seccion:
     render_value_bets()
 
-elif "📊 RESULTADOS Y ESTADÍSTICAS" in opcion_principal:
+elif "📊 RESULTADOS Y ESTADÍSTICAS" in seccion:
     st.title("📊 RESULTADOS Y ESTADÍSTICAS")
     # Selector de jornada en una tarjeta compacta (antes iba dentro de un
     # desplegable "Configuración" con titulo propio y una linea debajo)
@@ -630,16 +662,21 @@ elif "📊 RESULTADOS Y ESTADÍSTICAS" in opcion_principal:
             st.markdown("")
 
 
-elif "📈 SEGUIMIENTO" in opcion_principal:
+elif seccion == "📈 MODELO":
     st.title("📈 Seguimiento del modelo")
     render_tracking_predicciones()
 
-elif "🎟️ APUESTAS" in opcion_principal:
-    st.title("🎟️ Mis apuestas")
-    from alertas_ui import render_alertas
-    render_alertas()
+elif seccion == "🎯 REGLAS DE AHORA":
+    st.title("🎯 Seguimiento apuestas")
+    from apuestas_ui import render_apuestas_ahora
+    render_apuestas_ahora()
 
-elif "📚 HISTÓRICO" in opcion_principal:
+elif "🎟️ APUESTAS" in seccion:
+    st.title("🎟️ Apuestas")
+    from recomendadas_ui import render_recomendaciones
+    render_recomendaciones()
+
+elif "📚 HISTÓRICO" in seccion:
     st.title("📚 Histórico de jugadores")
     # Jugadores del Resumen Semanal para el boton de guardar la semana.
     try:
