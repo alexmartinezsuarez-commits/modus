@@ -59,6 +59,12 @@ NOFAV_EDGE_MIN = 0.10
 NOFAV_PESO_MODELO = 0.5
 M180_CUOTA = (2.50, 3.50)
 M180_EDGE = (0.0, 0.10)
+# Tambien el jugador que Winamax da muy por debajo en 180s (cuota 3,50-6,00)
+# cuando el modelo le ve un 20 % de edge o mas: jun-dic, 71 apuestas, +37 %
+# (5 de 6 meses en positivo; semanas normales +54 % en 41). Aqui el modelo
+# acierta: dice 31 %, Winamax 20 % y salio el 30 %.
+M180_ALTA_CUOTA = (3.50, 6.00)
+M180_ALTA_EDGE = 0.20
 HCAP_LINEA = -1.5
 HCAP_CUOTA_MIN = 1.70
 HCAP_EDGE_MIN = -0.05
@@ -503,6 +509,9 @@ def apuestas(P, selecciones, regular, texto):
         elif (regular and t == "mas_180" and sel.get("quien") in (1, 2)
               and M180_CUOTA[0] <= c <= M180_CUOTA[1] and M180_EDGE[0] <= e < M180_EDGE[1]):
             regla, pp, exigido, imp = "MAS180", p, M180_EDGE[0], PRUEBA_IMPORTE
+        elif (regular and t == "mas_180" and sel.get("quien") in (1, 2)
+              and M180_ALTA_CUOTA[0] <= c < M180_ALTA_CUOTA[1] and e >= M180_ALTA_EDGE):
+            regla, pp, exigido, imp = "MAS180", p, M180_ALTA_EDGE, PRUEBA_IMPORTE
         elif (regular and t == "handicap" and float(sel.get("linea", 0)) == HCAP_LINEA
               and c >= HCAP_CUOTA_MIN and e >= HCAP_EDGE_MIN):
             regla, pp, exigido, imp = "HCAP", p, HCAP_EDGE_MIN, PRUEBA_IMPORTE
