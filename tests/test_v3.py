@@ -298,3 +298,290 @@ def test_motor_compartido_no_baja_la_web_en_cada_recarga(tmp_path, monkeypatch):
         assert mv.motor() is m
     finally:
         mv.usar_motor(None)
+
+
+# ── Pestana 'recomendaciones' ────────────────────────────────────────────────
+
+def test_el_aviso_queda_en_recomendaciones_con_todos_sus_datos():
+    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+    v.ciclo()
+    recs = hoja.recomendaciones()
+    assert len(recs) == 1
+    f = recs[0]
+    assert f["regla"] == "FAVORITO" and f["cuota"] == 1.30 and f["importe"] == 5.0
+    assert f["seleccion"] == "Gana Davies (favorito)" and f["origen"] == "aviso"
+    assert f["j1"] and f["j2"] and f["partido"] == f"{f['j1']} vs {f['j2']}"
+    assert f["fecha"] == "2026-10-30" and f["hora"] == "17:21" and f["inicio"].startswith("2026-10-30 ")
+    assert 0 < f["p_modelo"] < 1 and 0 < f["p_winamax"] < 1 and f["cuota_min"] <= 1.30
+    assert abs(f["edge"] - (f["p_modelo"] * 1.30 - 1)) < 1e-3
+    assert f["semana"].startswith("normal") and f["seleccion_json"] and f["resultado"] == ""
+    assert {"nivel_j1", "nivel_j2", "dif_elo", "partidos_j1", "partidos_j2"} <= set(f)
+
+
+def test_la_doble_tambien_queda_y_se_liquida_con_sus_dos_apuestas():
+    motor = MotorFalso(0.70)
+    v, hoja, notif = _montar_v3(1.30, motor)
+    v._dia = "2026-10-30"
+    v._favoritos["Otro vs Partido (Grupo C Viernes, 6)"] = {
+        "texto_corto": "Gana Otro", "cuota": 1.25, "p": 0.85, "id": "OTRO-1",
+        "partido": "Otro vs Partido", "t": RELOJ.t.timestamp() + 1800}
+    v.ciclo()
+    recs = hoja.recomendaciones()
+    assert [f["regla"] for f in recs] == ["FAVORITO", "DOBLE"]
+    doble = recs[1]
+    assert doble["cuota"] == 1.62 and doble["importe"] == 2.5
+    assert doble["ids_doble"] == f"OTRO-1,{recs[0]['id']}"
+    assert doble["seleccion"] == "Gana Otro + Gana Davies"
+    # la otra apuesta de la doble ya estaba apuntada y ganada
+    hoja.anadir_recomendaciones([{"id": "OTRO-1", "regla": "FAVORITO", "resultado": "ganada",
+                                  "fecha": "2026-10-30", "importe": 5, "cuota": 1.25}])
+    v._partido_real = lambda f, cache: ({"orden": 4}, J, False)
+    v._resultado_real = lambda f, cache: (4, 2, 1, 0)       # gana J1 (Davies)
+    v.liquidar()
+    recs = {f["id"]: f for f in hoja.recomendaciones()}
+    fav = recs[doble["ids_doble"].split(",")[1]]
+    assert fav["resultado"] == "ganada" and fav["marcador"] == "4-2 · 180s 1-0"
+    assert fav["beneficio"] == 1.5 and fav["n_partido"] == 5
+    assert recs[doble["id"]]["resultado"] == "ganada"
+    assert recs[doble["id"]]["beneficio"] == round(2.5 * 0.62, 2)
+
+
+def test_recomendacion_perdida():
+    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+    v.ciclo()
+    v._partido_real = lambda f, cache: ({"orden": 4}, J, False)
+    v._resultado_real = lambda f, cache: (1, 4, 0, 2)
+    assert v.liquidar() >= 1
+    f = hoja.recomendaciones()[0]
+    assert f["resultado"] == "perdida" and f["beneficio"] == -5.0 and f["marcador"] == "1-4 · 180s 0-2"
+
+
+def test_reconstruye_las_recomendaciones_de_antes(tmp_path):
+    _csv(tmp_path / "modus_partidos.csv")
+    motor = v3.MotorV3(tmp_path, bajar=lambda u: "<main></main>", pausa=0)
+    viejas = [dict(_fila_wm("2026-12-08", 1, {"tipo": "ganador", "jugador": 1}, 1.25, "ganada"),
+                   fuente="vigia", hora="12:00"),     # antes del vigia nuevo: no cuenta
+              dict(_fila_wm("2026-12-08", 2, {"tipo": "ganador", "jugador": 1}, 1.25, "ganada"),
+                   fuente="vigia", hora="18:00", match_id="555", inicio="2026-12-08 18:30"),
+              dict(_fila_wm("2026-12-08", 2, {"tipo": "ganador", "jugador": 2}, 3.80, "perdida"),
+                   fuente="vigia", hora="18:00", match_id="555", inicio="2026-12-08 18:30"),
+              dict(_fila_wm("2026-12-09", 3, {"tipo": "ganador", "jugador": 1}, 1.25, ""),
+                   fuente="boton", hora="18:00", match_id="556")]   # del boton: no cuenta
+    filas = v3.reconstruir_recomendaciones(viejas, motor)
+    assert len(filas) == 1
+    f = filas[0]
+    assert f["regla"] == "FAVORITO" and f["origen"] == "reconstruida" and f["importe"] == 5.0
+    assert f["resultado"] == "ganada" and f["beneficio"] == 1.25 and f["match_id"] == "555"
+    # el vigia lo hace una vez al arrancar, solo si la pestana esta vacia
+    hoja = HojaMemoria(winamax=viejas)
+    vig = Vigia(hoja, None, None, AJ, v3=motor)
+    vig._reconstruir_recomendaciones()
+    vig._recom_revisadas = False
+    vig._reconstruir_recomendaciones()
+    assert len(hoja.recomendaciones()) == 1
+
+
+def test_resumen_de_recomendaciones_por_regla():
+    from vigia.registro import resumen_recomendaciones
+    filas = [{"regla": "FAVORITO", "importe": 5, "cuota": 1.3, "resultado": "ganada"},
+             {"regla": "FAVORITO", "importe": 5, "cuota": 1.2, "resultado": "perdida"},
+             {"regla": "HCAP", "importe": 2.5, "cuota": 2.0, "resultado": "ganada"},
+             {"regla": "HCAP", "importe": 2.5, "cuota": 2.0, "resultado": ""},
+             {"regla": "NO_FAV", "importe": 0, "cuota": 2.0, "resultado": "ganada"}]   # sin tope
+    r = resumen_recomendaciones(filas)
+    assert r["FAVORITO"]["liquidadas"] == 2 and abs(r["FAVORITO"]["beneficio"] - (1.5 - 5)) < 1e-9
+    assert r["HCAP"]["pendientes"] == 1 and r["HCAP"]["beneficio"] == 2.5
+    assert r["TOTAL"]["n"] == 4 and abs(r["TOTAL"]["roi"] - (-1.0 / 12.5)) < 1e-9
+    assert "NO_FAV" not in r
+
+
+# ── Combinadas de favoritos con tiempo ───────────────────────────────────────
+
+def _pata(clave, t, cuota=1.25, p=0.85, k=1):
+    fila = {"id": f"P{k}", "fecha": "2026-10-30", "partido": f"A{k} vs B{k}", "j1": f"A{k}",
+            "j2": f"B{k}", "jornada": J, "regla": "PATA", "importe": 0, "cuota": cuota,
+            "seleccion": f"Gana A{k} (favorito)", "seleccion_json": '{"jugador": 1, "tipo": "ganador"}',
+            "inicio": "2026-10-30 18:00", "origen": "combinada"}
+    return {"clave": clave, "t": t, "hora": "18:00", "fila": fila, "id": f"P{k}",
+            "partido": fila["partido"], "inicio": fila["inicio"], "cuota": cuota, "p": p,
+            "cuota_min": 1.12, "texto_corto": f"Gana A{k}", "partido_corto": f"A{k}–B{k}"}
+
+
+def test_agrupa_de_tres_en_tres_y_espera_por_la_tercera():
+    ahora = 1_000_000.0
+    cinco = [_pata(f"c{i}", ahora + 3600 * (i + 2), k=i) for i in range(5)]
+    assert [len(g) for g in v3.agrupar_combinadas(cinco, ahora)] == [3, 2]
+    # quedan partidos por leer y la doble empieza en mas de 1 h: espera una tercera
+    assert [len(g) for g in v3.agrupar_combinadas(cinco, ahora, quedan_por_leer=True)] == [3]
+    pronto = [_pata("a", ahora + 1800, k=1), _pata("b", ahora + 5400, k=2)]
+    assert [len(g) for g in v3.agrupar_combinadas(pronto, ahora, quedan_por_leer=True)] == [2]
+    assert v3.agrupar_combinadas([_pata("a", ahora + 1800)], ahora) == []
+    titulo, texto, cuota, minima = v3.texto_combinada(cinco[:3])
+    assert titulo == "🔗 Triple de favoritos · cuota 1,95" and cuota == 1.95
+    assert texto.splitlines()[0] == "✅ Gana A0 (A0–B0, 18:00) @1,25"
+    assert texto.splitlines()[-1] == "Triple: cuota 1,95 · aguanta hasta 1,40 → 2,5 €"
+
+
+def test_favorito_con_tiempo_se_lee_una_vez_y_no_avisa_solo():
+    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+    RELOJ.t = datetime(2026, 10, 30, 16, 30, tzinfo=M)      # 1 h antes de Davies-van de Pas
+    v.datos.calendario[J][3]["estado"] = "pendiente"         # su aviso suelto aun no toca
+    v.ciclo()
+    patas = {c: x for c, x in v._combi_patas.items() if x}
+    assert len(patas) == 1
+    pata = next(iter(patas.values()))
+    assert pata["cuota"] == 1.30 and pata["texto_corto"] == "Gana Davies" and pata["hora"] == "17:30"
+    assert pata["fila"]["regla"] == "PATA" and pata["fila"]["importe"] == 0
+    leidas = list(v.api.pedidas)
+    assert leidas.count("partidos") == 1 and len([x for x in leidas if x != "partidos"]) == 1
+    assert notif.enviados == []          # una sola pata: no hay combinada
+    RELOJ.t += timedelta(minutes=16)
+    v.ciclo()
+    assert len([x for x in v.api.pedidas if x != "partidos"]) == 1   # no la vuelve a leer
+
+
+def test_avisa_triple_y_doble_y_las_liquida():
+    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+    RELOJ.t = datetime(2026, 10, 30, 15, 0, tzinfo=M)
+    for p in v.datos.calendario[J]:
+        p["estado"] = "pendiente"
+    ahora = RELOJ.t.timestamp()
+    v._favorito_con_tiempo = lambda jornada, p, clave, ahora_dt: _pata(
+        clave, ahora + 3600 * (p["orden"] + 1), k=p["orden"])
+    v._combinadas(RELOJ.t, "2026-10-30")
+    assert [n["titulo"].split(" · ")[0] for n in notif.enviados] == [
+        "🔗 Triple de favoritos", "🔗 Doble de favoritos"]
+    assert notif.enviados[0]["enlace"].endswith("?seccion=recomendadas")
+    recs = hoja.recomendaciones()
+    assert [f["regla"] for f in recs] == ["PATA"] * 3 + ["TRIPLE"] + ["PATA"] * 2 + ["DOBLE"]
+    triple = recs[3]
+    assert triple["ids_doble"] == "P0,P1,P2" and triple["importe"] == 2.5 and triple["cuota"] == 1.95
+    assert abs(triple["edge"] - (0.85 ** 3 * 1.95 - 1)) < 1e-3
+    assert len(v._combi_usados) == 5
+    # el mismo dia no se repiten (aunque el vigia se reinicie: lo lee de vigia_log)
+    v._combi_t = None
+    v._combinadas(RELOJ.t, "2026-10-30")
+    v2 = Vigia(hoja, notif, v.datos, AJ, reloj=RELOJ, api=v.api, v3=v.v3)
+    v2._cargar_dia("2026-10-30")
+    assert v2._combi_usados == v._combi_usados and len(notif.enviados) == 2
+    # todas las patas ganan: la triple gana
+    v._partido_real = lambda f, cache: ({"orden": 0}, J, False)
+    v._resultado_real = lambda f, cache: (4, 1, 0, 0)
+    v.liquidar()
+    recs = {f["id"]: f for f in hoja.recomendaciones()}
+    assert recs[triple["id"]]["resultado"] == "ganada"
+    assert recs[triple["id"]]["beneficio"] == round(2.5 * 0.95, 2)
+    assert recs["P0"]["beneficio"] == 0.0
+
+
+# ── Regla de prueba MOVIMIENTO (seguir el dinero) ────────────────────────────
+
+def _historico(odds, cambios, t0="2026-10-30T10:00:00.000Z", t1="2026-10-30T15:20:00.000Z"):
+    """Historial de OddsPapi a partir de unas cuotas: cada salida abre con
+    cambios[oid] (si esta) y acaba con su cuota de ahora."""
+    mks = {}
+    for mid, mk in odds["bookmakerOdds"]["winamax.es"]["markets"].items():
+        outs = {}
+        for oid, oc in mk["outcomes"].items():
+            ahora = oc["players"]["0"]["price"]
+            outs[oid] = {"players": {"0": [
+                {"price": cambios.get(oid, ahora), "createdAt": t0, "active": True},
+                {"price": ahora, "createdAt": t1, "active": True}]}}
+        mks[mid] = {"outcomes": outs}
+    return {"bookmakers": {"winamax.es": {"markets": mks}}}
+
+
+def test_de_historico_da_la_apertura_y_la_ultima():
+    from vigia import oddspapi
+    hist = _historico(ODDS, {"191": 1.70})
+    ap, primera = oddspapi.de_historico(hist, "apertura")
+    ul, _ = oddspapi.de_historico(hist, "ultima")
+    precio = lambda o, oid: o["bookmakerOdds"]["winamax.es"]["markets"]["191"]["outcomes"][oid]["players"]["0"]["price"]  # noqa: E731
+    assert precio(ap, "191") == 1.70 and precio(ul, "191") == 1.56 and precio(ap, "192") == 2.25
+    assert primera == "2026-10-30T10:00:00.000Z"
+
+
+def test_regla_movimiento_solo_ganador_y_handicap_que_bajan_en_su_franja():
+    s = lambda sel, c: {"sel": sel, "cuota": c}  # noqa: E731
+    g1, g2 = {"tipo": "ganador", "jugador": 1}, {"tipo": "ganador", "jugador": 2}
+    h1 = {"tipo": "handicap", "jugador": 1, "linea": -1.5}
+    h25 = {"tipo": "handicap", "jugador": 1, "linea": -2.5}
+    tl = {"tipo": "total_legs", "linea": 5.5, "lado": "mas"}
+    ahora = [s(g1, 1.80), s(g2, 2.00), s(h1, 2.10), s(h25, 2.40), s(tl, 1.70)]
+    apertura = [s(g1, 1.90), s(g2, 1.95), s(h1, 2.20), s(h25, 2.60), s(tl, 1.90)]
+    ap = v3.apuestas_movimiento(ahora, apertura, _P(0.55), lambda sel: f"sel {sel['tipo']}")
+    assert [(a["sel"], a["cuota"], a["cuota_apertura"]) for a in ap] == [(g1, 1.80, 1.90), (h1, 2.10, 2.20)]
+    assert ap[0]["regla"] == "MOVIMIENTO" and ap[0]["ev"]["importe"] == 2.5
+    # fuera de 1,40-2,50 o bajada de menos de 0,5 %: no
+    assert v3.apuestas_movimiento([s(g1, 1.30)], [s(g1, 1.45)], None, str) == []
+    assert v3.apuestas_movimiento([s(g1, 1.80)], [s(g1, 1.805)], None, str) == []
+
+
+class ApiConHistorico(SimpleNamespace):
+    casa = "winamax.es"
+
+    def partidos(self, ahora):
+        self.pedidas.append("partidos")
+        from tests.test_vigia_api import PARTIDOS
+        return PARTIDOS
+
+    def cuotas(self, fixture_id):
+        self.pedidas.append(fixture_id)
+        return self.odds
+
+    def historico(self, fixture_id):
+        self.pedidas.append("hist " + fixture_id)
+        return self.hist
+
+
+def test_vigia_avisa_de_la_cuota_que_baja_una_vez():
+    v, hoja, notif = _montar_v3(1.56, MotorFalso(0.55))
+    v.api = ApiConHistorico(pedidas=[], odds=copy.deepcopy(ODDS),
+                            hist=_historico(ODDS, {"191": 1.70}))
+    RELOJ.t = datetime(2026, 10, 30, 16, 30, tzinfo=M)      # 1 h antes de Davies-van de Pas
+    v.datos.calendario[J][3]["estado"] = "pendiente"         # su aviso suelto aun no toca
+    v.ciclo()
+    movs = [n for n in notif.enviados if n["titulo"].startswith("📉")]
+    assert len(movs) == 1
+    assert movs[0]["titulo"] == "📉 Davies – van de Pas · 17:30"
+    assert movs[0]["texto"].startswith("✅ Gana Davies (🧪 cuota bajando) → 2,5 €")
+    assert "abrió a 1,70 (-8 %)" in movs[0]["texto"]
+    rec = [f for f in hoja.recomendaciones() if f["regla"] == "MOVIMIENTO"]
+    assert len(rec) == 1 and rec[0]["cuota"] == 1.56 and rec[0]["cuota_apertura"] == 1.70
+    assert rec[0]["importe"] == 2.5 and rec[0]["cuota_min"] == ""
+    assert v.api.pedidas.count("hist id1903399476162502") == 1
+    RELOJ.t += timedelta(minutes=6)
+    v.ciclo()
+    assert v.api.pedidas.count("hist id1903399476162502") == 1     # una vez por partido
+    v2 = Vigia(hoja, notif, v.datos, AJ, reloj=RELOJ, api=v.api, v3=v.v3)
+    v2._cargar_dia("2026-10-30")
+    assert any("Davies" in c for c in v2._mov_hechos)
+
+
+def test_movimiento_no_mira_si_aun_falta_mucho_o_si_no_bajo():
+    v, hoja, notif = _montar_v3(1.56, MotorFalso(0.55))
+    v.api = ApiConHistorico(pedidas=[], odds=copy.deepcopy(ODDS), hist=_historico(ODDS, {}))
+    v.datos.calendario[J][3]["estado"] = "pendiente"
+    RELOJ.t = datetime(2026, 10, 30, 15, 0, tzinfo=M)       # 2 h 30 min antes: aun no
+    v.ciclo()
+    assert not any(x.startswith("hist") for x in v.api.pedidas)
+    RELOJ.t = datetime(2026, 10, 30, 16, 40, tzinfo=M)      # 50 min antes, cuota quieta
+    v.ciclo()
+    assert sum(x.startswith("hist") for x in v.api.pedidas) == 1
+    assert not any(n["titulo"].startswith("📉") for n in notif.enviados)
+
+
+def test_combinadas_simuladas_con_las_favorito_de_cada_dia():
+    def fav(fecha, ini, res, cuota=1.25):
+        return {"fecha": fecha, "inicio": f"{fecha} {ini}", "hora": ini, "regla": "FAVORITO",
+                "partido": f"P{ini}", "seleccion": f"Gana X{ini} (favorito)", "cuota": cuota,
+                "p_modelo": 0.85, "resultado": res}
+    apuestas = [fav("2026-11-01", "18:00", "ganada"), fav("2026-11-01", "18:30", "ganada"),
+                fav("2026-11-01", "19:00", "ganada"), fav("2026-11-01", "19:30", "perdida"),
+                fav("2026-11-01", "20:00", "ganada"), fav("2026-11-02", "18:00", "ganada"),
+                {"fecha": "2026-11-01", "regla": "HCAP", "cuota": 2.0, "resultado": "ganada"}]
+    c = v3.combinadas_simuladas(apuestas)
+    assert [(x["fecha"], x["regla"], x["resultado"]) for x in c] == [
+        ("2026-11-01", "TRIPLE", "ganada"), ("2026-11-01", "DOBLE", "perdida")]
+    assert c[0]["cuota"] == 1.95 and c[0]["importe"] == 2.5
+    assert c[0]["seleccion"] == "Gana X18:00 + Gana X18:30 + Gana X19:00"
