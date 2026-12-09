@@ -615,13 +615,14 @@ def _bloque_resumen(filas, mejores, con_v3=False):
                f"pasaban varias, la de más edge, con el importe que indicaba el modelo.")
 
 
-def _detalle_todas(detalle, con_v3=False):
-    """Que partidos cuentan en 'Si las hubieras hecho todas' y por que no
-    los demas."""
+def _detalle_todas(detalle, con_v3=False, titulo="Qué partidos cuenta «Si las hubieras hecho todas»",
+                   nota=None):
+    """Que partidos cuentan en 'Si las hubieras hecho todas' (o en el
+    seguimiento de apuestas) y por que no los demas."""
     if not detalle:
         return
     cuentan = sum(1 for d in detalle if d["cuenta"])
-    with st.expander(f"🔎 Qué partidos cuenta «Si las hubieras hecho todas» "
+    with st.expander(f"🔎 {titulo} "
                      f"({cuentan} de {len(detalle)} con cuotas guardadas"
                      f"{', reglas nuevas' if con_v3 else ''})"):
         tabla = []
@@ -637,7 +638,7 @@ def _detalle_todas(detalle, con_v3=False):
                 "Resultado": a.get("resultado") or ("pendiente" if d["cuenta"] else ""),
             })
         st.dataframe(pd.DataFrame(tabla), use_container_width=True, hide_index=True)
-        st.caption("Solo cuentan los partidos que leíste con el botón «Modus value»: de "
+        st.caption(nota or "Solo cuentan los partidos que leíste con el botón «Modus value»: de "
                    "los demás no hay cuotas de Winamax guardadas. «Apostado» y el "
                    "beneficio solo suman los que ya tienen resultado.")
 

@@ -64,6 +64,9 @@ def render_apuestas_ahora():
     st.caption("Sin la regla «cuota bajando»: necesita la cuota con la que abrió Winamax, que "
                "antes no se guardaba. De cada partido cuenta la última lectura con alguna apuesta.")
     from alertas_ui import _detalle_todas, _instalar_boton
-    _detalle_todas(detalle, True)
+    _detalle_todas(detalle, True, titulo="Qué partidos cuentan en el seguimiento",
+                   nota="Cuentan los partidos con cuotas de Winamax guardadas (las que lee "
+                        "el vigía y las del botón «Modus value»). El beneficio solo suma "
+                        "los que ya tienen resultado.")
     _archivar()
     _instalar_boton()
