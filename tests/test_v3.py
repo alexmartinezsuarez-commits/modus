@@ -117,6 +117,10 @@ def test_regla_favorito_solo_con_cuota_baja_y_el_modelo_de_acuerdo():
     assert abs(ap[0]["ev"]["edge"] - (p1 * 1.30 - 1)) < 1e-9
     # cuota por encima de 1,40: no
     assert v3.apuestas(P, [_sel("ganador", 1.45, jugador=1)], False, _texto) == []
+    # ni por debajo de 1,10 (5 EUR para ganar 0,35 no compensa)
+    assert v3.apuestas(P, [_sel("ganador", 1.07, jugador=1)], False, _texto) == []
+    assert [a["regla"] for a in v3.apuestas(P, [_sel("ganador", 1.10, jugador=1)], False, _texto)] \
+        == ["FAVORITO"]
     # el modelo claramente en contra (edge < -5 %): no
     P2 = _P(0.60)                      # P(J1) ~ 0,71 -> 0,71*1,30-1 = -8 %
     assert v3.apuestas(P2, [_sel("ganador", 1.30, jugador=1), _sel("ganador", 3.4, jugador=2)],
@@ -213,6 +217,35 @@ def test_vigia_sin_regla_no_avisa_pero_anota():
     v.ciclo()
     assert notif.enviados == []
     assert [d["tipo"] for d in hoja.logs] == ["v3"] and "ninguna regla" in hoja.logs[0]["detalle"]
+
+
+def test_enlace_de_la_app_de_winamax_con_la_apuesta_en_el_boleto():
+    from vigia.boton import enlace_boleto_app
+    assert enlace_boleto_app("76162502", "730867260-2265021376") == (
+        "wam://betting?target=/match/76162502&b=730867260&o=2265021376")
+    assert enlace_boleto_app("76162502", "") is None
+    assert enlace_boleto_app("76162502", "x-1") is None
+    assert enlace_boleto_app("", "1-2") is None
+
+
+def test_las_cuotas_de_la_api_traen_los_ids_de_winamax():
+    from vigia import oddspapi
+    from vigia.boton import decodificar, preparar
+    from tests.test_vigia_api import PARTIDOS
+    f = oddspapi.buscar_partido(PARTIDOS, "David Davies", "Benito van de Pas")
+    datos = decodificar(oddspapi.codificar(oddspapi.traducir(ODDS, f, 0)))
+    r = preparar(datos, ["David Davies", "Benito van de Pas"], [("David Davies", "Benito van de Pas")])
+    gana = {s["sel"]["jugador"]: s["wm"] for s in r["selecciones"] if s["sel"]["tipo"] == "ganador"}
+    assert gana[1] == "730867260-2265021376" and gana[2] == "730867260-2265021377"
+
+
+def test_el_aviso_pone_la_apuesta_en_el_boleto_de_winamax():
+    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+    v.ciclo()
+    acciones = notif.enviados[0]["acciones"]
+    assert [e for e, _ in acciones] == ["Abrir en la app", "Winamax", "Boleto (app)"]
+    assert acciones[1][1].endswith("/apuestas-deportivas/match/76162502")
+    assert acciones[2][1] == "wam://betting?target=/match/76162502&b=730867260&o=2265021376"
 
 
 def test_aviso_suelto_espera_a_que_el_modelo_tenga_el_partido_previo():
@@ -431,6 +464,7 @@ def _pata(clave, t, cuota=1.25, p=0.85, k=1):
             "seleccion": f"Gana A{k} (favorito)", "seleccion_json": '{"jugador": 1, "tipo": "ganador"}',
             "inicio": "2026-10-30 18:00", "origen": "combinada"}
     return {"clave": clave, "t": t, "hora": "18:00", "fila": fila, "id": f"P{k}",
+            "match_id": str(700000 + k), "wm": f"{80 + k}-{90 + k}",
             "partido": fila["partido"], "inicio": fila["inicio"], "cuota": cuota, "p": p,
             "cuota_min": 1.12, "texto_corto": f"Gana A{k}", "partido_corto": f"A{k}–B{k}"}
 
@@ -520,6 +554,9 @@ def test_avisa_triple_y_doble_y_las_liquida():
     assert [n["titulo"].split(" · ")[0] for n in notif.enviados] == [
         "🔗 Triple de favoritos", "🔗 Doble de favoritos"]
     assert notif.enviados[0]["enlace"].endswith("?seccion=recomendadas")
+    assert [e for e, _ in notif.enviados[0]["acciones"]] == ["Gana A0", "Gana A1", "Gana A2"]
+    assert [e for e, _ in notif.enviados[1]["acciones"]] == ["Ver en la app", "Gana A3", "Gana A4"]
+    assert notif.enviados[0]["acciones"][1][1] == "wam://betting?target=/match/700001&b=81&o=91"
     recs = hoja.recomendaciones()
     assert [f["regla"] for f in recs] == ["PATA"] * 3 + ["TRIPLE"] + ["PATA"] * 2 + ["DOBLE"]
     triple = recs[3]
