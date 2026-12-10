@@ -163,6 +163,10 @@ def test_probabilidades_v3_cuadran():
 class MotorFalso:
     def __init__(self, p_leg, serie="Series 15"):
         self.P, self.serie, self.puestas = _P(p_leg), serie, 0
+        self.hoy = {}        # partidos de hoy que tiene el historial (por defecto, todos)
+
+    def jugados_hoy(self, jugador, ahora=None):
+        return self.hoy.get(jugador, 99)
 
     def probabilidades(self, j1, j2, ahora, T=4):
         return self.P
@@ -422,22 +426,62 @@ def test_agrupa_de_tres_en_tres_y_espera_por_la_tercera():
     assert texto.splitlines()[-1] == "Triple: cuota 1,95 · aguanta hasta 1,40 → 2,5 €"
 
 
-def test_favorito_con_tiempo_se_lee_una_vez_y_no_avisa_solo():
-    v, hoja, notif = _montar_v3(1.30, MotorFalso(0.70))
+def test_favorito_con_tiempo_espera_a_los_partidos_previos_y_se_lee_una_vez():
+    motor = MotorFalso(0.70)
+    v, hoja, notif = _montar_v3(1.30, motor)
     RELOJ.t = datetime(2026, 10, 30, 16, 30, tzinfo=M)      # 1 h antes de Davies-van de Pas
-    v.datos.calendario[J][3]["estado"] = "pendiente"         # su aviso suelto aun no toca
+    v.datos.calendario[J][3]["estado"] = "pendiente"         # Davies aun juega antes
+    v.ciclo()
+    assert not any(v._combi_patas.values()) and not v._combi_lecturas    # ni la lee
+    # ya lo jugo, pero el modelo aun no tiene ese partido: tampoco
+    v.datos.calendario[J][3]["estado"] = "terminado"
+    motor.hoy = {"David Davies": 1, "Benito van de Pas": 2}
+    RELOJ.t += timedelta(minutes=6)
+    v.ciclo()
+    assert not any(v._combi_patas.values()) and not v._combi_lecturas
+    # el modelo ya lo tiene: se lee
+    motor.hoy["David Davies"] = 2
+    RELOJ.t += timedelta(minutes=6)
     v.ciclo()
     patas = {c: x for c, x in v._combi_patas.items() if x}
     assert len(patas) == 1
     pata = next(iter(patas.values()))
     assert pata["cuota"] == 1.30 and pata["texto_corto"] == "Gana Davies" and pata["hora"] == "17:30"
     assert pata["fila"]["regla"] == "PATA" and pata["fila"]["importe"] == 0
-    leidas = list(v.api.pedidas)
-    assert leidas.count("partidos") == 1 and len([x for x in leidas if x != "partidos"]) == 1
-    assert notif.enviados == []          # una sola pata: no hay combinada
+    assert sum(v._combi_lecturas.values()) == 1
+    assert not any(n["titulo"].startswith("🔗") for n in notif.enviados)  # una sola pata
     RELOJ.t += timedelta(minutes=16)
     v.ciclo()
-    assert len([x for x in v.api.pedidas if x != "partidos"]) == 1   # no la vuelve a leer
+    assert sum(v._combi_lecturas.values()) == 1          # no la vuelve a leer
+
+
+def test_motor_cuenta_los_partidos_de_hoy_de_un_jugador(tmp_path):
+    _csv(tmp_path / "modus_partidos.csv")
+    motor = v3.MotorV3(tmp_path, bajar=lambda u: "", pausa=0)
+    noche = datetime(2026, 9, 1, 23, 30, tzinfo=ZoneInfo("Europe/London"))
+    assert motor.jugados_hoy("Fuerte Uno", noche) == 6
+    assert motor.jugados_hoy("fuerte  uno", noche) == 6
+    assert motor.jugados_hoy("Fuerte Uno", noche + timedelta(days=1)) == 12
+    assert motor.jugados_hoy("Nadie", noche) == 0
+
+
+def test_combinadas_simuladas_solo_con_patas_al_dia():
+    def fav(k, j1, j2, uk, res="ganada"):
+        ini = (datetime(2026, 12, 10, *uk) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+        return {"regla": "FAVORITO", "fecha": "2026-12-10", "inicio": ini, "hora": "10:00",
+                "j1": j1, "j2": j2, "partido": f"{j1} vs {j2}", "seleccion": f"Gana {j1} (favorito)",
+                "cuota": 1.25, "p_modelo": 0.85, "resultado": res, "k": k}
+    patas = [fav(1, "A", "B", (15, 0)), fav(2, "C", "D", (15, 30)), fav(3, "E", "F", (16, 0)),
+             fav(4, "A", "C", (17, 0)), fav(5, "G", "H", (17, 30)),
+             fav(6, "B", "E", (16, 20))]       # E juega a las 16:00: el modelo no la tendria a tiempo
+    partidos = [{"t": datetime(2026, 12, 10, *x["_uk"]), "p1": x["j1"], "p2": x["j2"]}
+                for x in [dict(p, _uk=uk) for p, uk in zip(patas, [(15, 0), (15, 30), (16, 0),
+                                                                   (17, 0), (17, 30), (16, 20)])]]
+    out = v3.combinadas_simuladas(patas, partidos)
+    assert [(c["regla"], c["partido"]) for c in out] == [
+        ("TRIPLE", "A vs B + C vs D + E vs F"), ("DOBLE", "A vs C + G vs H")]
+    # sin el historial: todas las del dia, en orden de hora
+    assert [c["regla"] for c in v3.combinadas_simuladas(patas)] == ["TRIPLE", "TRIPLE"]
 
 
 def test_avisa_triple_y_doble_y_las_liquida():
