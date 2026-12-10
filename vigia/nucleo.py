@@ -783,6 +783,8 @@ class Vigia:
         m = minutos_para_empezar(f, ahora)
         if m is None or m < v3mod.COMBI_MIN_ANTES:
             return False
+        if not self._al_dia_para_combinada(jornada, p, n1, n2, ahora):
+            return None          # aun juegan antes: se lee cuando el modelo tenga esos partidos
         n = self._combi_lecturas.get(clave, 0)
         if n >= v3mod.COMBI_MAX_LECTURAS:
             return False
@@ -820,6 +822,21 @@ class Vigia:
                 "cuota_min": cuota_minima(fav["p"], v3mod.FAV_EDGE_MIN) or fav["cuota"],
                 "texto_corto": texto_seleccion(fav["sel"], n1, n2),
                 "partido_corto": f"{aviso.nombre_corto(n1)}–{aviso.nombre_corto(n2)}"}
+
+    def _al_dia_para_combinada(self, jornada, p, n1, n2, ahora):
+        """Una pata solo entra en una combinada cuando sus dos jugadores ya
+        han jugado sus partidos previos de hoy (terminados en la hoja de la
+        jornada) y el modelo v3 los tiene en su historial. Con el modelo de
+        por la manana la ventaja del favorito casi desaparece (vigia/v3.py)."""
+        from vigia.frescura import partido_anterior
+        lista = self.datos.calendario.get(jornada) or []
+        fr = partido_anterior(lista, p["j1"], p["j2"], self.datos.stats_jornada(jornada))
+        if not all(r["ok"] for r in fr):
+            return False
+        jugados = getattr(self.v3, "jugados_hoy", None)
+        if jugados is None:
+            return True
+        return all(jugados(n, ahora) >= r["jugados"] for n, r in zip((n1, n2), fr))
 
     def _avisar_combinada(self, patas, ahora, fecha):
         """Manda el aviso de una combinada y la apunta en 'recomendaciones'

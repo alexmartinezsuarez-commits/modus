@@ -308,6 +308,15 @@ class MotorV3:
             log.info("v3: %d partidos nuevos (historial: %d)", nuevos, self.n_partidos)
         return nuevos
 
+    def jugados_hoy(self, jugador, ahora=None):
+        """Partidos de hoy (dia de la web, Reino Unido) del jugador que ya
+        estan en el historial."""
+        dia = mv.hora_uk(ahora).date().isoformat()
+        n = mv.nombre(jugador)
+        return sum(1 for r in self.filas.values()
+                   if r.get("fecha") == dia and n in (mv.nombre(r.get("p1")), mv.nombre(r.get("p2")))
+                   and mv.fila_a_partido(r))
+
     def serie_actual(self):
         if time.time() - self._t_serie > SERIE_CADA_SEG or not self._serie:
             try:
@@ -638,14 +647,19 @@ def reconstruir_recomendaciones(filas_winamax, motor, desde=DESDE_V3):
 # ─────────────────────────────────────────────────────────────────────────────
 # Combinada de favoritos con tiempo (dobles y triples antes de que empiecen)
 # ─────────────────────────────────────────────────────────────────────────────
-# Winamax abre las cuotas de Modus horas antes. El vigia mira pronto los
-# partidos que quedan hoy (1 lectura por partido), apunta los que cumplen la
-# regla FAVORITO y los junta de 3 en 3 (triple, cuota ~1,96) o de 2 en 2
-# (doble, ~1,58). Historico: doble +17 %, triple +42 % (la ventaja del
-# favorito multiplicada). Cada pata sigue teniendo su aviso de 5 EUR.
+# El vigia mira los partidos que quedan hoy (1 lectura por partido), apunta
+# los que cumplen la regla FAVORITO y los junta de 3 en 3 (triple, cuota
+# ~1,96) o de 2 en 2 (doble, ~1,58): la ventaja del favorito multiplicada.
+# Una pata solo se lee cuando sus dos jugadores ya han jugado sus partidos
+# previos de hoy y el modelo los tiene. Leyendo antes (en cuanto abre
+# Winamax, con el modelo de por la manana) la ventaja casi desaparece
+# (jun-dic: favorito +3 % en vez de +8 %, triple +13 % en vez de +42 %).
+# Asi salen pocas (en 90 dias, unas 2 triples y 14 dobles). Cada pata
+# sigue teniendo su aviso de 5 EUR.
 COMBI_IMPORTE = 2.5
 COMBI_MIN_ANTES = 20      # solo patas que empiezan dentro de 20 min o mas
-COMBI_CADA_MIN = 15       # cada cuanto se buscan favoritos con tiempo
+COMBI_CADA_MIN = 5        # cada cuanto se buscan favoritos con tiempo (no gasta si no hay que leer)
+COMBI_LISTO_MIN = 25      # simulacion: el modelo tiene un partido ~25 min despues de empezar
 COMBI_ESPERA_MIN = 60     # una doble se manda ya si su primera pata empieza antes de esto
 COMBI_MAX_LECTURAS = 2    # lecturas de cada partido (la 2.a si aun no tenia cuotas)
 COMBI_LISTA_MIN = 60      # la lista de partidos de OddsPapi, como mucho cada hora (si falta leer alguno)
@@ -761,21 +775,76 @@ def texto_movimiento(n1, n2, hora, ap):
     return titulo, "\n".join(lineas)
 
 
-def combinadas_simuladas(apuestas):
+def _listo_desde(partidos):
+    """Funcion apuesta -> (inicio, listo): hora del partido (Reino Unido) y
+    desde cuando el modelo ya tiene los partidos previos de hoy de sus dos
+    jugadores (None si es el primero de los dos)."""
+    por_dia = {}
+    for m in partidos or []:
+        por_dia.setdefault(m["t"].date(), []).append(m)
+
+    def listo(a):
+        t = _hora_consulta(a)
+        if t is None:
+            return None
+        t += timedelta(minutes=10)
+        js = {mv.nombre(a.get("j1")), mv.nombre(a.get("j2"))}
+        prev = [m["t"] for m in por_dia.get(t.date(), [])
+                if m["t"] < t - timedelta(minutes=5) and js & {mv.nombre(m["p1"]), mv.nombre(m["p2"])}]
+        return t, (max(prev) + timedelta(minutes=COMBI_LISTO_MIN) if prev else None)
+    return listo
+
+
+def _grupos_al_dia(favs, listo):
+    """Las combinadas que habria mandado el vigia un dia: en cada momento,
+    con las patas ya listas que empiezan dentro de COMBI_MIN_ANTES o mas
+    (de 3 en 3; si quedan 2, una doble cuando la primera empieza en menos
+    de COMBI_ESPERA_MIN)."""
+    patas = []
+    for a in favs:
+        r = listo(a)
+        if r is not None:
+            patas.append({"a": a, "t": r[0], "listo": r[1] or r[0] - timedelta(hours=12)})
+    usadas, grupos = set(), []
+    momentos = sorted({p["listo"] for p in patas}
+                      | {p["t"] - timedelta(minutes=COMBI_ESPERA_MIN) for p in patas})
+    for tau in momentos:
+        pool = sorted((p for i, p in enumerate(patas) if i not in usadas
+                       and p["listo"] <= tau and p["t"] >= tau + timedelta(minutes=COMBI_MIN_ANTES)),
+                      key=lambda p: p["t"])
+        idx = {id(p): i for i, p in enumerate(patas)}
+        while len(pool) >= 3:
+            g, pool = pool[:3], pool[3:]
+            grupos.append(g)
+            usadas |= {idx[id(p)] for p in g}
+        if len(pool) == 2 and pool[0]["t"] - tau <= timedelta(minutes=COMBI_ESPERA_MIN):
+            grupos.append(pool)
+            usadas |= {idx[id(p)] for p in pool}
+    return grupos
+
+
+def combinadas_simuladas(apuestas, partidos=None):
     """Dobles y triples con las FAVORITO de cada dia de una simulacion
-    (simulacion_todas_v3): en orden de hora, de 3 en 3 y, si sobran 2, una
-    doble. Ganan si ganan todas sus patas; pierden en cuanto pierde una."""
+    (simulacion_todas_v3). Con partidos (motor.partidos_ordenados()), como
+    las manda el vigia: solo patas cuyos jugadores ya han jugado sus
+    partidos previos de hoy. Sin partidos, todas las del dia en orden de
+    hora, de 3 en 3 y, si sobran 2, una doble. Ganan si ganan todas sus
+    patas; pierden en cuanto pierde una."""
     from math import prod
     from vigia.registro import num
     por_dia = {}
     for a in apuestas:
         if a.get("regla") == "FAVORITO":
             por_dia.setdefault(str(a.get("fecha")), []).append(a)
+    listo = _listo_desde(partidos) if partidos is not None else None
     out = []
     for fecha, favs in sorted(por_dia.items()):
         favs.sort(key=lambda a: (str(a.get("inicio") or ""), str(a.get("hora") or "")))
-        patas = [{"t": i, "a": a} for i, a in enumerate(favs)]
-        for g in agrupar_combinadas(patas, -1e18):
+        if listo is not None:
+            grupos = _grupos_al_dia(favs, listo)
+        else:
+            grupos = agrupar_combinadas([{"t": i, "a": a} for i, a in enumerate(favs)], -1e18)
+        for g in grupos:
             legs = [x["a"] for x in g]
             res = [x.get("resultado") for x in legs]
             cuota = round(prod(num(x.get("cuota")) for x in legs), 2)
