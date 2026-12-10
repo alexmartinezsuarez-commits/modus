@@ -49,6 +49,8 @@ COLUMNAS_RECOMENDACIONES = [
     "origen", "match_id", "seleccion_json", "ids_doble",
     # Regla MOVIMIENTO: la cuota con la que Winamax abrio el partido
     "cuota_apertura",
+    # "apuesta-salida" de Winamax: el enlace al partido la pone en el boleto
+    "wm",
 ]
 REGLA_DOBLE = "DOBLE"
 # Combinadas (se liquidan con sus patas: ids en 'ids_doble'). Las patas de
