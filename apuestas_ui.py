@@ -4,7 +4,9 @@ habrian apostado las reglas actuales del vigia (vigia/v3.py) en TODOS los
 partidos con cuotas de Winamax guardadas desde el principio (pestana
 cuotas_winamax: lecturas del boton «Modus value», de la app y del vigia),
 con el modelo v3 calculado solo con los partidos anteriores a cada uno.
-Incluye las dobles y triples de favoritos de cada dia. La regla «cuota
+Incluye las dobles y triples de favoritos de cada dia, como las manda el
+vigia: solo con patas cuyos jugadores ya han jugado sus partidos previos
+de hoy. La regla «cuota
 bajando» no se puede simular aqui: necesita la cuota de apertura, que no se
 guardaba.
 
@@ -28,7 +30,7 @@ def _simulacion():
     if m is None:
         return None, None, "El modelo v3 no tiene historial de partidos."
     todas, detalle = simulacion_todas_v3(wm, m)
-    return todas + combinadas_simuladas(todas), detalle, ""
+    return todas + combinadas_simuladas(todas, m.partidos_ordenados()), detalle, ""
 
 
 def _archivar():
