@@ -188,6 +188,19 @@ class DatosSheet:
 # VIGIA
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _botones_winamax(match_id, apuestas):
+    """Botones del aviso para Winamax: la web del partido y, si OddsPapi dio
+    los ids de Winamax de la primera apuesta, «Boleto (app)», que abre la app
+    de Winamax con esa apuesta ya en el boleto."""
+    from vigia.boton import enlace_boleto_app, enlace_web_winamax
+    botones = [("Winamax", enlace_web_winamax(match_id))]
+    wm = next((a.get("wm") for a in apuestas or [] if a.get("wm")), None)
+    app = enlace_boleto_app(match_id, wm)
+    if app:
+        botones.append(("Boleto (app)", app))
+    return botones
+
+
 class Vigia:
     def __init__(self, hoja, notificador, datos, ajustes, reloj=ahora_madrid, api=None, v3=None):
         self.hoja = hoja
@@ -715,8 +728,7 @@ class Vigia:
         self._guardar_recomendaciones(recs)
         enlace = enlace_app(self.aj.app_url, n1, n2)
         self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
-                          acciones=[("Abrir en la app", enlace),
-                                    ("Winamax", enlace_web_winamax(datos["id"]))])
+                          acciones=[("Abrir en la app", enlace)] + _botones_winamax(datos["id"], ap))
         self._avisados.add(clave)
         self._log("aviso", clave, f"{titulo} | {texto}".replace("\n", " | ")[:500])
         self.hoja.volcar_log()
@@ -825,6 +837,7 @@ class Vigia:
         fila = v3mod.filas_recomendacion([fav], [0], P, r["selecciones"], base)[0]
         fila["regla"] = registro.REGLA_PATA
         return {"clave": clave, "t": t, "hora": inicio.strftime("%H:%M"), "fila": fila,
+                "match_id": datos["id"], "wm": fav.get("wm", ""),
                 "id": fila["id"], "partido": fila["partido"], "inicio": fila["inicio"],
                 "cuota": fav["cuota"], "p": fav["p"],
                 "cuota_min": cuota_minima(fav["p"], v3mod.FAV_EDGE_MIN) or fav["cuota"],
@@ -882,8 +895,14 @@ class Vigia:
             return
         titulo, texto, _, _ = v3mod.texto_combinada(patas)
         enlace = f"{self.aj.app_url}/?seccion=recomendadas"
-        self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
-                          acciones=[("Ver en la app", enlace)])
+        # Un boton por pata: cada uno abre su partido en la app de Winamax con
+        # la apuesta ya en el boleto (o, sin ids, la web del partido). Tocar el
+        # aviso abre la app de Modus.
+        from vigia.boton import enlace_boleto_app, enlace_web_winamax
+        patas_wm = [(p["texto_corto"], enlace_boleto_app(p.get("match_id"), p.get("wm"))
+                     or enlace_web_winamax(p.get("match_id"))) for p in patas]
+        acciones = patas_wm if len(patas_wm) >= 3 else [("Ver en la app", enlace)] + patas_wm
+        self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo, acciones=acciones)
         claves = [p["clave"] for p in patas]
         self._combi_usados.update(claves)
         self._log("combinada", " | ".join(claves), f"{titulo} | {texto}".replace("\n", " | ")[:500])
@@ -983,10 +1002,8 @@ class Vigia:
         inicio = datetime.fromtimestamp(datos["t"], MADRID) if datos["t"] else None
         titulo, texto = v3mod.texto_movimiento(n1, n2, inicio.strftime("%H:%M") if inicio else "", ap)
         enlace = enlace_app(self.aj.app_url, n1, n2)
-        from vigia.boton import enlace_web_winamax
         self.notif.enviar(texto, urgente=True, enlace=enlace, titulo=titulo,
-                          acciones=[("Abrir en la app", enlace),
-                                    ("Winamax", enlace_web_winamax(datos["id"]))])
+                          acciones=[("Abrir en la app", enlace)] + _botones_winamax(datos["id"], ap))
         self._log("movimiento", clave, f"{titulo} | {texto}".replace("\n", " | ")[:500])
         self.hoja.volcar_log()
         serie = ""
