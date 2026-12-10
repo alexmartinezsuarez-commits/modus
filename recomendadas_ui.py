@@ -60,36 +60,40 @@ def _nombre_regla(r):
     return NOMBRES_REGLA.get(r, r or "?")
 
 
+def _num_es(x, fmt):
+    """Numero formateado con coma decimal ("" si no hay)."""
+    if x is None or x != x:
+        return ""
+    return fmt.format(x).replace(".", ",")
+
+
+def _color_signo(v):
+    """Verde si el texto empieza por + (y no es cero), rojo si por -."""
+    t = str(v or "").strip()
+    if t.startswith("+") and t.strip("+0,. %€"):
+        return "color: #15803d; font-weight: 600"
+    if t.startswith("-") or t.startswith("−"):
+        return "color: #b91c1c; font-weight: 600"
+    return ""
+
+
 def _tabla_reglas(res):
     filas = []
     for r in ORDEN_REGLAS + sorted(k for k in res if k not in ORDEN_REGLAS and k != "TOTAL"):
         if r not in res:
             continue
         g = res[r]
+        jugadas = g.get("liquidadas", 0)
         filas.append({"Regla": _nombre_regla(r), "Apuestas": g["n"], "Pendientes": g["pendientes"],
-                      "Acierto": None if g["acierto"] is None else g["acierto"] * 100,
-                      "Cuota media": g["cuota_media"], "Apostado (€)": g["apostado"],
-                      "Beneficio (€)": g["beneficio"],
-                      "ROI": None if g["roi"] is None else g["roi"] * 100})
+                      "Acierto": _num_es(None if g["acierto"] is None else g["acierto"] * 100,
+                                         "{:.0f} %") or "—",
+                      "Cuota media": _num_es(g["cuota_media"], "{:.2f}") or "—",
+                      "Apostado (€)": _num_es(g["apostado"], "{:.2f}"),
+                      "Beneficio (€)": _num_es(g["beneficio"], "{:+.2f}") if jugadas else "—",
+                      "ROI": _num_es(None if g["roi"] is None else g["roi"] * 100, "{:+.1f} %") or "—"})
     df = pd.DataFrame(filas)
-
-    def color(v):
-        if v is None or v != v:
-            return ""
-        return "color: #15803d; font-weight: 600" if v > 0 else (
-            "color: #b91c1c; font-weight: 600" if v < 0 else "")
-    sty = _map(df.style, color, ["Beneficio (€)", "ROI"]).format(
-        {"Acierto": "{:.0f} %", "Cuota media": "{:.2f}", "Apostado (€)": "{:.2f}",
-         "Beneficio (€)": "{:+.2f}", "ROI": "{:+.1f} %"}, na_rep="—")
-    st.dataframe(
-        sty, hide_index=True, use_container_width=True,
-        column_config={
-            "Acierto": st.column_config.NumberColumn(format="%.0f %%"),
-            "ROI": st.column_config.NumberColumn(format="%+.1f %%"),
-            "Cuota media": st.column_config.NumberColumn(format="%.2f"),
-            "Apostado (€)": st.column_config.NumberColumn(format="%.2f"),
-            "Beneficio (€)": st.column_config.NumberColumn(format="%+.2f"),
-        })
+    st.dataframe(_map(df.style, _color_signo, ["Beneficio (€)", "ROI"]),
+                 hide_index=True, use_container_width=True)
 
 
 def _evolucion(filas):
@@ -139,6 +143,25 @@ FORMATOS = {"Cuota": "{:.2f}", "Aguanta hasta": "{:.2f}", "Cuota apertura": "{:.
             "Prob. modelo": "{:.0f} %", "Prob. Winamax": "{:.0f} %", "Edge": "{:+.0f} %",
             "Importe (€)": "{:.2f}", "Beneficio (€)": "{:+.2f}", "Nivel J1": "{:.1f}",
             "Nivel J2": "{:.1f}", "Dif. Elo": "{:+.0f}"}
+AYUDAS = {"Aguanta hasta": "Cuota más baja a la que la apuesta aún cumple su regla",
+          "Cuota apertura": "Cuota con la que Winamax abrió el partido (regla «cuota bajando»)",
+          "Prob. modelo": "Modelo v3 (en 'no favorito', mezcla con Winamax)",
+          "Prob. Winamax": "La de Winamax sin su margen",
+          "Edge": "Prob. del modelo × cuota − 1", "Nivel J1": "Media de 3 dardos del modelo v3",
+          "Dif. Elo": "Elo de legs J1 − J2"}
+
+
+def _a_texto(df):
+    """Las columnas numericas, ya formateadas como texto: las celdas vacias
+    salen en blanco (Streamlit pinta «None» en las numericas vacias)."""
+    df = df.copy()
+    for c, fmt in FORMATOS.items():
+        if c in df.columns:
+            df[c] = [_num_es(v, fmt) for v in df[c]]
+    for c in df.columns:
+        if c not in FORMATOS and not pd.api.types.is_numeric_dtype(df[c]):
+            df[c] = df[c].astype(object).where(df[c].notna(), "")
+    return df
 
 
 def _map(sty, f, columnas):
@@ -154,15 +177,11 @@ def _estilo(df):
         fondo = VERDE if "ganada" in res else ROJO if "perdida" in res else ""
         return [f"background-color: {fondo}" if fondo else ""] * len(r)
 
-    def beneficio(v):
-        if v is None or v != v:
-            return ""
-        return "color: #15803d; font-weight: 600" if v > 0 else (
-            "color: #b91c1c; font-weight: 600" if v < 0 else "")
+    df = _a_texto(df)
     sty = df.style.apply(fila, axis=1)
     if "Beneficio (€)" in df.columns:
-        sty = _map(sty, beneficio, ["Beneficio (€)"])
-    return sty.format({c: f for c, f in FORMATOS.items() if c in df.columns}, na_rep="")
+        sty = _map(sty, _color_signo, ["Beneficio (€)"])
+    return sty
 
 
 def _tabla(filas, key):
@@ -170,27 +189,57 @@ def _tabla(filas, key):
     if df.empty:
         st.info("Nada con estos filtros.")
         return
-    st.dataframe(
-        _estilo(df), hide_index=True, use_container_width=True,
-        column_config={
-            "Cuota": st.column_config.NumberColumn(format="%.2f"),
-            "Aguanta hasta": st.column_config.NumberColumn(
-                format="%.2f", help="Cuota más baja a la que la apuesta aún cumple su regla"),
-            "Cuota apertura": st.column_config.NumberColumn(
-                format="%.2f", help="Cuota con la que Winamax abrió el partido (regla «cuota bajando»)"),
-            "Prob. modelo": st.column_config.NumberColumn(format="%.0f %%",
-                                                          help="Modelo v3 (en 'no favorito', mezcla con Winamax)"),
-            "Prob. Winamax": st.column_config.NumberColumn(format="%.0f %%",
-                                                           help="La de Winamax sin su margen"),
-            "Edge": st.column_config.NumberColumn(format="%+.0f %%",
-                                                  help="Prob. del modelo × cuota − 1"),
-            "Importe (€)": st.column_config.NumberColumn(format="%.2f"),
-            "Beneficio (€)": st.column_config.NumberColumn(format="%+.2f"),
-            "Nivel J1": st.column_config.NumberColumn(format="%.1f",
-                                                      help="Media de 3 dardos del modelo v3"),
-            "Nivel J2": st.column_config.NumberColumn(format="%.1f"),
-            "Dif. Elo": st.column_config.NumberColumn(format="%+d", help="Elo de legs J1 − J2"),
-        })
+    st.dataframe(_estilo(df), hide_index=True, use_container_width=True,
+                 column_config={c: st.column_config.TextColumn(help=h)
+                                for c, h in AYUDAS.items() if c in df.columns})
+
+
+def _hhmm(t):
+    return str(t or "")[11:16]
+
+
+def _patas(f, por_id):
+    """Una linea por partido de la apuesta: las patas de una doble o triple
+    (por sus ids o, si no estan, partiendo el texto) o el propio partido."""
+    ids = [x for x in str(f.get("ids_doble") or "").split(",") if x]
+    if len(ids) > 1 and all(i in por_id for i in ids):
+        out = []
+        for p in (por_id[i] for i in ids):
+            hora = _hhmm(p.get("inicio"))
+            cuota = num(p.get("cuota"))
+            out.append(f"{hora + ' · ' if hora else ''}{p.get('partido')} — "
+                       f"{_sin_etiqueta(p.get('seleccion'))}"
+                       + (f" @{_num_es(cuota, '{:.2f}')}" if cuota else ""))
+        return out
+    partidos = str(f.get("partido") or "").split(" + ")
+    sels = str(f.get("seleccion") or "").split(" + ")
+    if len(partidos) > 1 and len(partidos) == len(sels):
+        return [f"{pa} — {se}" for pa, se in zip(partidos, sels)]
+    return [f"{f.get('partido')} — {f.get('seleccion')}"]
+
+
+def _sin_etiqueta(sel):
+    return str(sel or "").replace(" (favorito)", "")
+
+
+def _tarjetas_pendientes(pend, por_id):
+    """Las apuestas sin resultado, de la que empieza antes a la ultima, como
+    tarjetas (se leen bien en el movil): una linea por partido."""
+    for f in sorted(pend, key=lambda f: (str(f.get("inicio") or "9"), str(f.get("hora") or ""))):
+        cuota, minima, imp = num(f.get("cuota")), num(f.get("cuota_min")), num(f.get("importe"))
+        cab = f"**{_hhmm(f.get('inicio')) or '—'} · {_nombre_regla(f.get('regla'))}**"
+        if cuota:
+            cab += f" · cuota **{_num_es(cuota, '{:.2f}')}**"
+            if minima and minima < cuota:
+                cab += f" (aguanta hasta {_num_es(minima, '{:.2f}')})"
+        if imp:
+            cab += f" · {_num_es(imp, '{:g}')} €"
+        with st.container(border=True):
+            st.markdown(cab)
+            st.markdown("\n".join(f"- {linea}" for linea in _patas(f, por_id)))
+            aviso = " a las ".join(x for x in (str(f.get("fecha") or ""), str(f.get("hora") or "")) if x)
+            if aviso:
+                st.caption(f"Aviso del {aviso}")
 
 
 def vista(filas, key, ayuda_beneficio="Con el importe de cada aviso, solo las ya jugadas"):
@@ -198,6 +247,8 @@ def vista(filas, key, ayuda_beneficio="Con el importe de cada aviso, solo las ya
     de unas apuestas con la forma de 'recomendaciones' (tambien sirve para
     la simulacion con las reglas de ahora). key: prefijo de los widgets."""
     # Las patas de las combinadas (importe 0) solo sirven para liquidarlas
+    # (y para enseñar a que hora es cada partido de una combinada)
+    por_id = {str(f.get("id")): f for f in filas if f.get("id")}
     filas = [f for f in filas if f.get("regla") != REGLA_PATA]
     if not filas:
         st.info("Todavía no hay apuestas.")
@@ -224,7 +275,7 @@ def vista(filas, key, ayuda_beneficio="Con el importe de cada aviso, solo las ya
     pend = [f for f in vistas if f.get("resultado") not in ("ganada", "perdida")]
     if pend:
         st.subheader(f"⏳ Pendientes ({len(pend)})")
-        _tabla(pend, f"{key}_tabla_pend")
+        _tarjetas_pendientes(pend, por_id)
 
     st.subheader("Por regla")
     _tabla_reglas(res)

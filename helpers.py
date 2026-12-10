@@ -54,6 +54,19 @@ def obtener_color_jugador(nombre):
     mapa[nombre_norm] = color
     return color
 
+def tabla_partidos_vista(d1):
+    """La tabla de detalles de la jornada lista para enseñar: «—» en los
+    partidos que aun no se han jugado (Streamlit pinta «None» en las celdas
+    vacias)."""
+    def txt(v):
+        if v is None or (isinstance(v, float) and v != v):
+            return "—"
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v)
+    return d1.apply(lambda col: col.map(txt))
+
+
 def pintar_partidos(fila):
     """Aplica dos capas de estilo a la tabla de detalles de partidos:
     

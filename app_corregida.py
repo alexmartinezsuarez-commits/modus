@@ -92,7 +92,7 @@ st.markdown("""
 # ---- Imports de los modulos de la app ----
 from config import URLS, CORTES
 from data_loading import cargar_todo, get_jornada_actual, get_proxima_jornada
-from helpers import pintar_partidos, es_admin, render_acceso_admin
+from helpers import pintar_partidos, es_admin, render_acceso_admin, tabla_partidos_vista
 from rendering import (
     render_jugador_visual, render_value_bets, render_small_multiples,
     render_tarjetas_jugadores,
@@ -530,10 +530,10 @@ if "🔴 LIVE" in seccion:
         if d1 is not None:
             st.subheader("⚔️ Detalles")
             if selected not in ["Resumen Semanal", "Value Bets"]:
-                st.dataframe(d1.style.apply(pintar_partidos, axis=1),
+                st.dataframe(tabla_partidos_vista(d1).style.apply(pintar_partidos, axis=1),
                              use_container_width=True, hide_index=True)
             else:
-                st.dataframe(d1, use_container_width=True, hide_index=True)
+                st.dataframe(tabla_partidos_vista(d1), use_container_width=True, hide_index=True)
 
         st.markdown("---")
         render_small_multiples(d2, titulo="📊 Ranking por Métrica")
@@ -641,9 +641,10 @@ elif "📊 RESULTADOS Y ESTADÍSTICAS" in seccion:
         if d1 is not None:
             st.subheader("⚔️ Detalles")
             if selected not in ["Resumen Semanal", "Value Bets"]:
-                st.dataframe(d1.style.apply(pintar_partidos, axis=1), use_container_width=True, hide_index=True)
+                st.dataframe(tabla_partidos_vista(d1).style.apply(pintar_partidos, axis=1),
+                             use_container_width=True, hide_index=True)
             else:
-                st.dataframe(d1, use_container_width=True, hide_index=True)
+                st.dataframe(tabla_partidos_vista(d1), use_container_width=True, hide_index=True)
 
         # Ranking por métrica
         if len(d2) > 0:

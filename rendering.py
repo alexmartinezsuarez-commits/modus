@@ -1082,10 +1082,17 @@ def render_value_bets():
 
         opciones_prox = [OPCION_MANUAL] + [p["etiqueta_limpia"] for p in proximos]
 
+        # Al entrar, el siguiente partido del cartel ya elegido. Si el que
+        # estaba elegido ya ha empezado (no esta en la lista), pasa al
+        # siguiente; si elegiste «Selección manual» (o llegaste por un
+        # enlace, que la pone), se respeta.
+        actual = st.session_state.get("vb_proximo_partido")
+        if actual is None or (actual != OPCION_MANUAL and actual not in opciones_prox):
+            st.session_state["vb_proximo_partido"] = opciones_prox[1]
+
         seleccion_prox = st.selectbox(
             "📅 Próximos partidos",
             opciones_prox,
-            index=0,
             key="vb_proximo_partido",
             help="Elige un partido para autocompletar automáticamente "
                  "Jugador 1 y Jugador 2. Se muestran todos los partidos "
@@ -2309,12 +2316,20 @@ def render_small_multiples(stats_dict, titulo="📊 Ranking por Métrica"):
     if not stats_dict:
         return
 
+    # Los que aun no han jugado (todo a 0) no entran: saldrian como los
+    # peores con una barra roja de 0,0
+    sin_jugar = [str(j).title() for j, s in stats_dict.items() if not _ha_jugado(s)]
+    stats_dict = {j: s for j, s in stats_dict.items() if _ha_jugado(s)}
+    if not stats_dict:
+        return
     df, cols_metricas = _extraer_metricas_jugadores(stats_dict)
     if df.empty:
         return
 
     st.subheader(titulo)
     st.caption("Cada gráfico ordena a los jugadores de mejor a peor en esa métrica concreta. 🟢 mejor del ranking · 🔴 peor")
+    if sin_jugar:
+        st.caption("Aún sin jugar en esta jornada (no salen en el ranking): " + ", ".join(sin_jugar))
 
     # Formato del valor que se muestra al final de cada barra
     formatos = {
@@ -2368,14 +2383,18 @@ def render_small_multiples(stats_dict, titulo="📊 Ranking por Métrica"):
                 f'<span style="font-size:{font_size_name}px;width:{name_width}px;flex-shrink:0;'
                 f'color:#374151;font-weight:500;overflow:hidden;text-overflow:ellipsis;'
                 f'white-space:nowrap;" title="{jugador}">{jugador}</span>'
-                f'<div style="flex:1;background:rgba(0,0,0,0.05);border-radius:4px;height:{bar_height}px;">'
+                f'<div style="flex:1;background:rgba(0,0,0,0.05);border-radius:4px;height:{bar_height}px;'
+                f'display:flex;align-items:center;">'
                 f'<div style="width:{ancho_pct:.1f}%;background:{color};height:100%;border-radius:4px;'
                 f'display:flex;align-items:center;justify-content:flex-end;padding-right:8px;'
                 f'box-shadow:inset 0 0 0 1px rgba(0,0,0,0.04);">'
-                f'<span style="color:white;font-size:{font_size_value}px;font-weight:700;'
-                f'text-shadow:0 1px 1px rgba(0,0,0,0.25);">{valor_str}</span>'
-                f'</div>'
-                f'</div>'
+                + (f'<span style="color:white;font-size:{font_size_value}px;font-weight:700;'
+                   f'text-shadow:0 1px 1px rgba(0,0,0,0.25);">{valor_str}</span>'
+                   if ancho_pct >= 18 else '')
+                + f'</div>'
+                + (f'<span style="color:#374151;font-size:{font_size_value}px;font-weight:700;'
+                   f'margin-left:6px;">{valor_str}</span>' if ancho_pct < 18 else '')
+                + f'</div>'
                 f'</div>'
             )
 
