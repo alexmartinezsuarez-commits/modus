@@ -215,6 +215,30 @@ def test_vigia_sin_regla_no_avisa_pero_anota():
     assert [d["tipo"] for d in hoja.logs] == ["v3"] and "ninguna regla" in hoja.logs[0]["detalle"]
 
 
+def test_aviso_suelto_espera_a_que_el_modelo_tenga_el_partido_previo():
+    motor = MotorFalso(0.70)
+    motor.hoy = {"David Davies": 1, "Benito van de Pas": 2}    # le falta el ultimo de Davies
+    v, hoja, notif = _montar_v3(1.30, motor)
+    v.ciclo()
+    assert notif.enviados == []
+    assert [x for x in v.api.pedidas if x != "partidos"] == []     # ni gasta la lectura
+    assert motor.puestas >= 2                  # ademas de la vuelta normal, se lo pide al momento
+    assert any("el modelo aún no tiene" in m for m in v._esperas.values())
+    motor.hoy["David Davies"] = 2              # la web ya lo publica
+    RELOJ.t += timedelta(minutes=1)
+    v.ciclo()
+    assert len(notif.enviados) == 1 and "Gana Davies" in notif.enviados[0]["texto"]
+
+
+def test_aviso_suelto_sin_el_partido_previo_si_ya_va_a_empezar():
+    motor = MotorFalso(0.70)
+    motor.hoy = {"David Davies": 1}
+    v, hoja, notif = _montar_v3(1.30, motor)
+    RELOJ.t = datetime(2026, 10, 30, 17, 28, tzinfo=M)      # 2 min antes: no se espera mas
+    v.ciclo()
+    assert len(notif.enviados) == 1
+
+
 def test_vigia_propone_la_doble_con_otro_favorito_pendiente():
     motor = MotorFalso(0.70)
     v, hoja, notif = _montar_v3(1.30, motor)
