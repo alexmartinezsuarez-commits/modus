@@ -11,6 +11,7 @@ vigia/mercados.py. Sin Streamlit, para poder probarlo.
 
 import base64
 import json
+import re
 
 from vigia.mercados import asignar
 from vigia.nombres import emparejar, mismo_jugador, nombre_winamax
@@ -47,6 +48,18 @@ ATAJO_IOS = "Abrir Winamax"
 
 def enlace_web_winamax(match_id):
     return f"{WINAMAX_WEB}/match/{match_id}" if match_id else WINAMAX_WEB
+
+
+def enlace_boleto_app(match_id, wm):
+    """Enlace interno de la app de Winamax (wam://) que abre el partido con
+    la apuesta ya en el boleto. wm: 'apuesta-salida' de Winamax (lo da
+    OddsPapi). Es el formato que usa la propia Winamax en sus banners
+    (target + b + o); la web no lo hace con un enlace normal. None si faltan
+    los ids."""
+    b, _, o = str(wm or "").partition("-")
+    if not (match_id and b.isdigit() and o.isdigit()):
+        return None
+    return f"wam://betting?target=/match/{match_id}&b={b}&o={o}"
 
 
 def enlace_app_winamax(match_id, sistema):
@@ -88,7 +101,8 @@ def decodificar(wm):
             raise DatosNoValidos("formato de mercados desconocido")
         salidas = []
         for s in m[1]:
-            if not (isinstance(s, list) and len(s) == 3):
+            # [texto, codigo, cuota] y, de la API, "apuesta-salida" de Winamax
+            if not (isinstance(s, list) and len(s) in (3, 4)):
                 raise DatosNoValidos("formato de cuotas desconocido")
             try:
                 c = float(s[2])
@@ -96,7 +110,11 @@ def decodificar(wm):
                 raise DatosNoValidos("hay una cuota que no es un número")
             if not 1.0 < c < 1000:
                 raise DatosNoValidos(f"cuota fuera de rango: {s[2]}")
-            salidas.append({"label": str(s[0]), "code": str(s[1]), "cuota": c})
+            wm = str(s[3]) if len(s) == 4 else ""
+            salida = {"label": str(s[0]), "code": str(s[1]), "cuota": c}
+            if re.fullmatch(r"\d+-\d+", wm):
+                salida["wm"] = wm
+            salidas.append(salida)
         mercados.append({"titulo": str(m[0]), "salidas": salidas})
     if not mercados:
         raise DatosNoValidos("no han llegado cuotas")
@@ -165,7 +183,7 @@ def preparar(datos, nombres_db, cartel=()):
                 continue
             vistas.add(clave)
             selecciones.append({"sel": sel, "nombre": nombre, "titulo": m["titulo"],
-                                "label": s["label"], "cuota": s["cuota"]})
+                                "label": s["label"], "cuota": s["cuota"], "wm": s.get("wm", "")})
     return {"j1": j1, "j2": j2, "orden": orden, "selecciones": selecciones,
             "sin_asignar": sin_asignar}
 
