@@ -25,10 +25,11 @@ def _app():
     ]
     r.cargar_recomendaciones = lambda: (filas, "")
     r.cargar_recomendaciones.clear = lambda: None
-    r.render_recomendaciones()
+    r._partidos_jornada = lambda j: []
+    r.render_seguimiento_avisos()
 
 
-def test_pestana_recomendadas():
+def test_seguimiento_avisos_del_vigia():
     at = AppTest.from_function(_app)
     at.run(timeout=30)
     assert not at.exception
@@ -135,7 +136,8 @@ def _app_pendientes():
     ]
     r.cargar_recomendaciones = lambda: (filas, "")
     r.cargar_recomendaciones.clear = lambda: None
-    r.render_recomendaciones()
+    r._partidos_jornada = lambda j: []
+    r.render_seguimiento_avisos()
 
 
 def test_pendientes_en_tarjetas_con_un_partido_por_linea():
@@ -167,3 +169,81 @@ def test_tablas_sin_none():
     vista = tabla_partidos_vista(d1)
     assert vista["RESULTADO"].tolist() == ["3", "—"] and vista["MEDIA"].tolist() == ["71,26", "—"]
     assert vista.index.tolist() == d1.index.tolist()
+
+
+def _filas_dia():
+    g2 = '{"jugador": 2, "tipo": "ganador"}'
+    return [
+        {"id": "R1", "fecha": "2026-12-10", "hora": "14:44", "inicio": "2026-12-10 15:00",
+         "jornada": "Grupo C Jueves", "partido": "Aidan O Hara vs Harrison Leigh",
+         "j1": "Aidan O Hara", "j2": "Harrison Leigh", "regla": "FAVORITO",
+         "seleccion": "Gana Leigh (favorito)", "cuota": "1,22", "cuota_min": "1,18",
+         "importe": "5", "resultado": "", "seleccion_json": g2, "match_id": "77"},
+        {"id": "R2", "fecha": "2026-12-10", "hora": "15:04", "inicio": "2026-12-10 15:15",
+         "jornada": "Grupo C Jueves", "partido": "Zachary Meeks vs Thomas Banks",
+         "j1": "Zachary Meeks", "j2": "Thomas Banks", "regla": "FAVORITO",
+         "seleccion": "Gana Banks (favorito)", "cuota": "1,30", "importe": "5", "resultado": "",
+         "seleccion_json": g2, "match_id": "78"},
+        {"id": "R3", "fecha": "2026-12-10", "hora": "17:30", "inicio": "2099-12-10 21:00",
+         "jornada": "Grupo B Jueves", "partido": "Ben Townley vs Ryan Branley",
+         "j1": "Ben Townley", "j2": "Ryan Branley", "regla": "FAVORITO",
+         "seleccion": "Gana Branley (favorito)", "cuota": "1,25", "cuota_min": "1,15",
+         "importe": "5", "resultado": "", "seleccion_json": g2, "match_id": "79",
+         "wm": "730867260-2265021376"},
+        {"id": "R0", "fecha": "2026-12-09", "regla": "FAVORITO", "seleccion": "Gana X",
+         "cuota": "1,2", "importe": "5", "resultado": "ganada", "beneficio": "1"},
+    ]
+
+
+def _p(j1, j2, l1, l2):
+    return {"j1": j1, "j2": j2, "legs1": l1, "legs2": l2, "t180_1": 0, "t180_2": 1,
+            "estado": "terminado", "orden": 0}
+
+
+JORNADA_C = [_p("Aidan O Hara", "Harrison Leigh", 3, 4), _p("Zachary Meeks", "Thomas Banks", 4, 1)]
+
+
+def test_resultados_al_momento_desde_la_hoja_de_la_jornada():
+    from datetime import date
+    import recomendadas_ui as r
+    filas = r.completar_resultados(_filas_dia(), date(2026, 12, 10),
+                                   lambda j: JORNADA_C if j == "Grupo C Jueves" else [])
+    por = {f["id"]: f for f in filas}
+    assert por["R1"]["resultado"] == "ganada" and por["R1"]["beneficio"] == 1.1
+    assert por["R1"]["marcador"] == "3-4 · 180s 0-1"
+    assert por["R2"]["resultado"] == "perdida" and por["R2"]["beneficio"] == -5.0
+    assert por["R3"]["resultado"] == ""                       # aun no se ha jugado
+    assert _filas_dia()[0]["resultado"] == ""                  # no toca las originales
+
+
+def _app_dia():
+    from datetime import date
+    import recomendadas_ui as r
+    from tests.test_recomendadas_ui import JORNADA_C, _filas_dia
+    r.es_admin = lambda: True
+    r._hoy = lambda: date(2026, 12, 10)
+    filas = _filas_dia()
+    r.cargar_recomendaciones = lambda: (filas, "")
+    r.cargar_recomendaciones.clear = lambda: None
+    r._partidos_jornada = lambda j: JORNADA_C if j == "Grupo C Jueves" else []
+    r.render_recomendaciones()
+
+
+def test_pestana_apuestas_del_dia_como_boletos():
+    from datetime import date
+    at = AppTest.from_function(_app_dia)
+    at.run(timeout=30)
+    assert not at.exception
+    html = "\n".join(m.value for m in at.markdown)
+    assert 'class="mxb-boleto ganada"' in html and 'class="mxb-boleto perdida"' in html
+    assert 'class="mxb-boleto "' in html                        # la que falta, en gris
+    assert "Beneficio del día" in html and "-3,90 €" in html     # +1,10 - 5,00
+    assert "Gana Leigh" in html and "Gana X" not in html        # solo las del dia elegido
+    assert "Abrir en Winamax" in html and "/match/79" in html
+    assert "wam://betting?target=/match/79&amp;b=730867260&amp;o=2265021376" in html
+    i, j = html.index("Por jugar"), html.index("Jugadas")
+    assert i < html.index("Gana Branley") < j < html.index("Gana Leigh")
+    # otro dia
+    at.date_input(key="apu_dia").set_value(date(2026, 12, 9)).run()
+    html = "\n".join(m.value for m in at.markdown)
+    assert "Gana X" in html and "Gana Leigh" not in html and "+1,00 €" in html
