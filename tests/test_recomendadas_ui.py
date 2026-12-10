@@ -112,3 +112,58 @@ def test_value_bets_usa_el_modelo_y_las_reglas_del_vigia():
     assert len(tarjetas) == 1 and "Gana Cook (favorito)" in tarjetas[0] and "5 €" in tarjetas[0]
     assert any("reglas del vigía" in x.value for x in at.caption)
     assert not at.button       # ya no hay botones para apuntar apuestas
+
+
+def _app_pendientes():
+    import recomendadas_ui as r
+    r.es_admin = lambda: True
+    filas = [
+        {"id": "T1", "fecha": "2026-12-10", "hora": "13:30", "inicio": "2026-12-10 15:45",
+         "partido": "A vs B + C vs D + E vs F", "regla": "TRIPLE", "mercado": "Combinada",
+         "seleccion": "Gana A + Gana C + Gana E", "cuota": "1.95", "cuota_min": "1.40",
+         "importe": "2.5", "resultado": "", "ids_doble": "P1,P2,P3"},
+        {"id": "P1", "regla": "PATA", "partido": "A vs B", "seleccion": "Gana A (favorito)",
+         "inicio": "2026-12-10 15:45", "cuota": "1.25", "importe": "0", "resultado": ""},
+        {"id": "P2", "regla": "PATA", "partido": "C vs D", "seleccion": "Gana C (favorito)",
+         "inicio": "2026-12-10 16:20", "cuota": "1.25", "importe": "0", "resultado": ""},
+        {"id": "P3", "regla": "PATA", "partido": "E vs F", "seleccion": "Gana E (favorito)",
+         "inicio": "2026-12-10 16:55", "cuota": "1.25", "importe": "0", "resultado": ""},
+        {"id": "S1", "fecha": "2026-12-10", "hora": "14:44", "inicio": "2026-12-10 15:00",
+         "partido": "G vs H", "regla": "FAVORITO", "mercado": "Ganador",
+         "seleccion": "Gana G (favorito)", "cuota": "1.22", "cuota_min": "1.12", "importe": "5",
+         "resultado": ""},
+    ]
+    r.cargar_recomendaciones = lambda: (filas, "")
+    r.cargar_recomendaciones.clear = lambda: None
+    r.render_recomendaciones()
+
+
+def test_pendientes_en_tarjetas_con_un_partido_por_linea():
+    at = AppTest.from_function(_app_pendientes)
+    at.run(timeout=30)
+    assert not at.exception
+    textos = [m.value for m in at.markdown]
+    i = textos.index("**15:00 · Favorito** · cuota **1,22** (aguanta hasta 1,12) · 5 €")
+    assert textos[i + 1] == "- G vs H — Gana G (favorito)"
+    j = textos.index("**15:45 · 🔗 Triple** · cuota **1,95** (aguanta hasta 1,40) · 2,5 €")
+    assert textos[j + 1].splitlines() == ["- 15:45 · A vs B — Gana A @1,25",
+                                          "- 16:20 · C vs D — Gana C @1,25",
+                                          "- 16:55 · E vs F — Gana E @1,25"]
+    assert i < j                                   # la que empieza antes, primero
+
+
+def test_tablas_sin_none():
+    import pandas as pd
+    import recomendadas_ui as r
+    from helpers import tabla_partidos_vista
+    df = r._a_texto(pd.DataFrame({"Cuota": [1.3, None], "Beneficio (€)": [1.5, None],
+                                  "Marcador": ["4-2", None]}))
+    assert df["Cuota"].tolist() == ["1,30", ""] and df["Beneficio (€)"].tolist() == ["+1,50", ""]
+    assert df["Marcador"].tolist() == ["4-2", ""]
+    assert r._color_signo("+1,50").startswith("color: #15803d")
+    assert r._color_signo("-5,00").startswith("color: #b91c1c")
+    assert r._color_signo("+0,00") == "" and r._color_signo("—") == ""
+    d1 = pd.DataFrame({"JUGADORES": ["A", "B"], "RESULTADO": [3, None], "MEDIA": ["71,26", None]})
+    vista = tabla_partidos_vista(d1)
+    assert vista["RESULTADO"].tolist() == ["3", "—"] and vista["MEDIA"].tolist() == ["71,26", "—"]
+    assert vista.index.tolist() == d1.index.tolist()
