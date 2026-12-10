@@ -173,9 +173,10 @@ SUBPESTANAS = {
                    {"📊 RESULTADOS Y ESTADÍSTICAS": ":material/leaderboard: Resultados",
                     "📚 HISTÓRICO": ":material/history: Histórico de jugadores"}),
     "📈 SEGUIMIENTO": ("sub_seg_dia_seguimiento",
-                      ["🎯 REGLAS DE AHORA", "📈 MODELO"],
-                      {"🎯 REGLAS DE AHORA": ":material/rule: Seguimiento apuestas",
-                       "📈 MODELO": ":material/monitoring: Seguimiento del modelo"}),
+                      ["🔔 AVISOS DEL VIGÍA", "🎯 REGLAS DE AHORA", "📈 MODELO"],
+                      {"🔔 AVISOS DEL VIGÍA": ":material/notifications: Avisos del vigía",
+                       "🎯 REGLAS DE AHORA": ":material/rule: Reglas de ahora",
+                       "📈 MODELO": ":material/monitoring: Modelo"}),
 }
 # Nombres de antes (estado guardado o enlaces) -> (seccion, subpestana)
 _ANTIGUAS = {"📊 RESULTADOS Y ESTADÍSTICAS": ("📊 ANÁLISIS", "📊 RESULTADOS Y ESTADÍSTICAS"),
@@ -699,6 +700,11 @@ elif "📊 RESULTADOS Y ESTADÍSTICAS" in seccion:
 elif seccion == "📈 MODELO":
     st.title("📈 Seguimiento del modelo")
     render_tracking_predicciones()
+
+elif seccion == "🔔 AVISOS DEL VIGÍA":
+    st.title("🔔 Avisos del vigía")
+    from recomendadas_ui import render_seguimiento_avisos
+    render_seguimiento_avisos()
 
 elif seccion == "🎯 REGLAS DE AHORA":
     st.title("🎯 Seguimiento apuestas")
