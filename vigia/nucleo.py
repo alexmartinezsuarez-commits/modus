@@ -43,6 +43,7 @@ API_PARTIDOS_REINTENTO_MIN = 15   # si falta un partido en la lista, otra como m
 API_PAUSA_SI_FALLA_MIN = 30  # sin peticiones o clave mala: pausa y se reintenta a los 30 min
 API_LISTA_SIN_CUOTAS_MIN = 5    # si Winamax aun no tiene cuotas, la lista se mira cada 5 min
 API_ANTES_MIN = 10           # no se gasta nada en un partido hasta 10 min antes de su hora...
+V3_ESPERA_HASTA_MIN = 3      # si al modelo le falta el ultimo partido de un jugador, se espera hasta 3 min antes
 # ...o hasta que el partido anterior del cartel este en juego o terminado (en Modus
 # cada partido empieza al acabar el anterior: asi no se escapan los que se adelantan)
 
@@ -198,6 +199,7 @@ class Vigia:
         self._combi_t = None        # ultima busqueda de favoritos con tiempo
         self._combi_patas = {}      # partido -> FAVORITO leido con tiempo, o False si no lo es
         self._combi_lecturas = {}   # partido -> lecturas gastadas buscando combinadas
+        self._v3_forzado = None     # ultima vez que se pidieron al momento los partidos nuevos del v3
         self._combi_usados = set()  # partidos que ya van en una combinada avisada hoy
         self._mov_t = None          # ultima vuelta de la regla MOVIMIENTO
         self._mov_hechos = set()    # partidos ya mirados para MOVIMIENTO
@@ -577,6 +579,12 @@ class Vigia:
                                        f"{API_ANTES_MIN} min antes")
         if f.get("hasOdds") is False:
             return self._espera(clave, "Winamax aún no tiene cuotas (según OddsPapi)")
+        if self.v3 is not None and not self._v3_tiene_previos(jornada, p, n1, n2, self.reloj()):
+            m = minutos_para_empezar(f, self.reloj())
+            if m is None or m > V3_ESPERA_HASTA_MIN:
+                return self._espera(clave, "el modelo aún no tiene el último partido de algún "
+                                           "jugador (se espera a que lo publique la web)")
+            log.info("%s: empieza ya; se mira sin el último partido de algún jugador en el modelo", clave)
         n, _ = self._lecturas.get(clave, (0, None))
         self._lecturas[clave] = (n + 1, self.reloj())
         try:
@@ -833,10 +841,34 @@ class Vigia:
         fr = partido_anterior(lista, p["j1"], p["j2"], self.datos.stats_jornada(jornada))
         if not all(r["ok"] for r in fr):
             return False
+        return self._v3_tiene_previos(jornada, p, n1, n2, ahora, fr)
+
+    def _v3_tiene_previos(self, jornada, p, n1, n2, ahora, fr=None):
+        """¿Tiene el modelo v3 los partidos de hoy que los dos jugadores ya
+        han terminado en la hoja de la jornada? Los saca de la web de la
+        Modus cada 4 min: si le falta alguno, se los pide al momento (como
+        mucho una vez por minuto) y lo vuelve a mirar."""
+        from vigia.frescura import partido_anterior
         jugados = getattr(self.v3, "jugados_hoy", None)
         if jugados is None:
             return True
-        return all(jugados(n, ahora) >= r["jugados"] for n, r in zip((n1, n2), fr))
+        if fr is None:
+            fr = partido_anterior(self.datos.calendario.get(jornada) or [], p["j1"], p["j2"],
+                                  self.datos.stats_jornada(jornada))
+
+        def completo():
+            return all(jugados(n, ahora) >= r["jugados"] for n, r in zip((n1, n2), fr))
+        if completo():
+            return True
+        if self._v3_forzado is not None and (ahora - self._v3_forzado).total_seconds() < 55:
+            return False
+        self._v3_forzado = ahora
+        try:
+            ya = getattr(self.v3, "ponerse_al_dia_ya", None)
+            ya(ahora) if ya else self.v3.ponerse_al_dia(ahora, forzar=True)
+        except Exception:
+            log.exception("v3: error bajando partidos nuevos")
+        return completo()
 
     def _avisar_combinada(self, patas, ahora, fecha):
         """Manda el aviso de una combinada y la apunta en 'recomendaciones'

@@ -308,6 +308,11 @@ class MotorV3:
             log.info("v3: %d partidos nuevos (historial: %d)", nuevos, self.n_partidos)
         return nuevos
 
+    def ponerse_al_dia_ya(self, ahora):
+        """Mira ya los partidos nuevos (sin esperar los PUESTA_AL_DIA_SEG)."""
+        self._t_dia = 0.0
+        return self.ponerse_al_dia(ahora)
+
     def jugados_hoy(self, jugador, ahora=None):
         """Partidos de hoy (dia de la web, Reino Unido) del jugador que ya
         estan en el historial."""
