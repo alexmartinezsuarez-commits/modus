@@ -267,6 +267,14 @@ def _precio(o):
     return (precio if precio > 1.0 else None), bool(p.get("active"))
 
 
+def _ids_wm(m, o):
+    """'apuesta-salida' de Winamax de una cuota ('' si no vienen): con eso,
+    el enlace del partido pone esa apuesta en el boleto (vigia/boton.py)."""
+    b = str((m or {}).get("bookmakerMarketId") or "")
+    oo = str((((o or {}).get("players") or {}).get("0") or {}).get("bookmakerOutcomeId") or "")
+    return f"{b}-{oo}" if b.isdigit() and oo.isdigit() else ""
+
+
 def traducir(odds, fixture, ahora_ts, casa=CASA):
     """Respuesta de /odds -> datos con el formato del boton (sin codificar;
     ver codificar). Solo cuotas activas: las suspendidas se cuentan en 'ns'."""
@@ -292,14 +300,16 @@ def traducir(odds, fixture, ahora_ts, casa=CASA):
                 continue
             lado = int(oid) - int(mid)          # 0 = Over / jugador 1; 1 = Under / jugador 2
             if tipo == "ganador":
-                cuotas_m.append([(c1, c2)[lado], str(lado + 1), precio])
+                fila = [(c1, c2)[lado], str(lado + 1), precio]
             elif tipo == "mas_180":
-                cuotas_m.append([(c1, "Empate", c2)[lado], ("1", "X", "2")[lado], precio])
+                fila = [(c1, "Empate", c2)[lado], ("1", "X", "2")[lado], precio]
             elif tipo == "total_legs":
-                cuotas_m.append([f"{('Más', 'Menos')[lado]} de {_coma(h)}", "", precio])
+                fila = [f"{('Más', 'Menos')[lado]} de {_coma(h)}", "", precio]
             else:
                 linea = h if lado == 0 else -h
-                cuotas_m.append([f"{(c1, c2)[lado]} {linea:+g}", str(lado + 1), precio])
+                fila = [f"{(c1, c2)[lado]} {linea:+g}", str(lado + 1), precio]
+            ids = _ids_wm(m, o)
+            cuotas_m.append(fila + [ids] if ids else fila)
         if not cuotas_m:
             continue
         if tipo == "ganador":
