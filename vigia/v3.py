@@ -9,7 +9,7 @@ entre pasadas (ver .github/workflows/vigia.yml).
 Reglas (probadas con las cuotas historicas de Winamax, jun - dic 2026; edge =
 p * cuota - 1). Cada partido avisa una vez con todas las que cumple:
 
-  FAVORITO   ganador, cuota <= 1,40 y edge del modelo >= -5 %. Todas las
+  FAVORITO   ganador, cuota 1,10-1,40 y edge del modelo >= -5 %. Todas las
              semanas. 5 EUR. Es la unica confirmada fuera de muestra
              (+8 % en 256 apuestas de semanas normales; +7 % en especiales).
   DOBLE      si hay otro FAVORITO de hoy que aun no ha empezado, se propone
@@ -50,6 +50,10 @@ IDS_CADA_SEG = 900          # cada cuanto se releen los ids de la semana
 
 # Reglas
 FAV_CUOTA_MAX = 1.40
+# Por debajo de 1,10 no compensa: 5 EUR para ganar 0,35 y un fallo se come
+# 14 aciertos. Quitarlas deja el ROI igual (jun-dic: +8,1 % -> +8,2 %; eran
+# 20 de 294 apuestas, +6,6 EUR en total).
+FAV_CUOTA_MIN = 1.10
 FAV_EDGE_MIN = -0.05
 FAV_IMPORTE = 5.0
 DOBLE_IMPORTE = 2.5
@@ -511,7 +515,7 @@ def apuestas(P, selecciones, regular, texto):
         e = p * c - 1
         t = sel.get("tipo")
         regla = pp = exigido = None
-        if t == "ganador" and c <= FAV_CUOTA_MAX and e >= FAV_EDGE_MIN:
+        if t == "ganador" and FAV_CUOTA_MIN <= c <= FAV_CUOTA_MAX and e >= FAV_EDGE_MIN:
             regla, pp, exigido, imp = "FAVORITO", p, FAV_EDGE_MIN, FAV_IMPORTE
         elif regular and t == "ganador" and c >= NOFAV_CUOTA_MIN:
             q = _justa_ganador(selecciones, sel["jugador"])
@@ -531,7 +535,8 @@ def apuestas(P, selecciones, regular, texto):
             regla, pp, exigido, imp = "HCAP", p, HCAP_EDGE_MIN, PRUEBA_IMPORTE
         if regla:
             out.append({"texto": f"{texto(sel)} ({ETIQUETAS[regla]})", "cuota": c, "p": pp,
-                        "ev": _ev(pp, c, exigido, imp), "regla": regla, "sel": sel})
+                        "ev": _ev(pp, c, exigido, imp), "regla": regla, "sel": sel,
+                        "wm": s.get("wm", "")})
     orden = {"FAVORITO": 0, "NO_FAV": 1, "HCAP": 2, "MAS180": 3}
     out.sort(key=lambda a: (orden[a["regla"]], -a["ev"]["edge"]))
     return out
@@ -599,7 +604,8 @@ def filas_recomendacion(ap, importes, P, selecciones, base):
             dif_elo=round(r["delo"] * 100) if "delo" in r else "",
             partidos_j1=r.get("n1", ""), partidos_j2=r.get("n2", ""),
             resultado="", marcador="", beneficio="",
-            seleccion_json=json.dumps(a["sel"], sort_keys=True), ids_doble="")
+            seleccion_json=json.dumps(a["sel"], sort_keys=True), ids_doble="",
+            wm=a.get("wm", ""))
         filas.append(fila)
     return filas
 
@@ -760,7 +766,7 @@ def apuestas_movimiento(sel_ahora, sel_apertura, P, texto):
         p = (mv.prob_seleccion(P, sel) if P else None) or 1 / c
         out.append({"texto": f"{texto(sel)} ({ETIQUETAS['MOVIMIENTO']})", "cuota": c,
                     "cuota_apertura": c0, "p": p, "ev": _ev(p, c, 0.0, MOV_IMPORTE),
-                    "regla": "MOVIMIENTO", "sel": sel})
+                    "regla": "MOVIMIENTO", "sel": sel, "wm": s.get("wm", "")})
     out.sort(key=lambda a: a["cuota"] / a["cuota_apertura"])
     return out
 
